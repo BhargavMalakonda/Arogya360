@@ -306,6 +306,38 @@ export function rejectPendingCoins(uid) {
 }
 
 /**
+ * Marks an interactive story as permanently completed for this uid.
+ * This is LIFETIME (not daily) — once marked, isStoryComplete() returns
+ * true forever, even on replay. Used to gate the "You earned 20 XP!" banner.
+ *
+ * Stored as an array of story ids in the progress object under `storiesCompleted`.
+ *
+ * @param {string} uid
+ * @param {string} storyId
+ * @returns {{ alreadyDone: boolean }}
+ */
+export function markStoryComplete(uid, storyId) {
+  const state = read(uid);
+  const done  = Array.isArray(state.storiesCompleted) ? state.storiesCompleted : [];
+  if (done.includes(storyId)) return { alreadyDone: true };
+  const updated = { ...state, storiesCompleted: [...done, storyId] };
+  write(uid, updated);
+  return { alreadyDone: false };
+}
+
+/**
+ * Returns true if the given story has ever been completed by this uid.
+ * @param {string} uid
+ * @param {string} storyId
+ * @returns {boolean}
+ */
+export function isStoryComplete(uid, storyId) {
+  const state = read(uid);
+  const done  = Array.isArray(state.storiesCompleted) ? state.storiesCompleted : [];
+  return done.includes(storyId);
+}
+
+/**
  * Resets all progress to zero and removes the localStorage entry.
  * Exported for future "reset" UI.
  */

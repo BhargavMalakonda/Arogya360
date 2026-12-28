@@ -691,6 +691,13 @@ const AreaScreen = ({ uid, onChangePin, onForgot, onClose, onApproveCallback }) 
           Forgot PIN — Reset via account password
         </DangerBtn>
       </section>
+
+      {/* Privacy line */}
+      <p
+        style={{ fontSize: 11, color: '#9CA3AF', textAlign: 'center', marginTop: 20, lineHeight: 1.5 }}
+      >
+        🔒 Designed with children's privacy in mind
+      </p>
     </div>
   );
 };

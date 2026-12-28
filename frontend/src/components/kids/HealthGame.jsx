@@ -21,7 +21,7 @@
  */
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import kidsGames, { foodSortGame, germBusterGame, handwashHeroGame, breatheWithBubblesGame } from '../../data/kidsGames';
+import kidsGames, { rainbowFoodGame, germBusterGame, handwashHeroGame, breatheWithBubblesGame } from '../../data/kidsGames';
 
 // ── Shared glass card for Kids ────────────────────────────────────────────────
 const KidsGlassCard = ({ children, className = '', style = {} }) => (
@@ -84,6 +84,7 @@ const KidsBackBtn = ({ onClick, label, children }) => (
 );
 
 const GAME_CONFIGS = {
+  [rainbowFoodGame.id]:        rainbowFoodGame,
   [germBusterGame.id]:         germBusterGame,
   [handwashHeroGame.id]:       handwashHeroGame,
   [breatheWithBubblesGame.id]: breatheWithBubblesGame,
@@ -247,6 +248,16 @@ const HealthGame = ({ onBack, onXpEarned, isLocked = false, remainingSeconds = 0
   // Cancel breathing timer on unmount so it can't fire after the component is gone
   useEffect(() => () => clearBreatheTimer(), []);
 
+  // ── Rainbow Food Challenge state ──────────────────────────────────────────
+  // rfSubStage: 'sort' | 'plate' | 'done'
+  const [rfSubStage, setRfSubStage]         = useState('sort');
+  // rfAnswer: the category value tapped for the current card (null = not yet tapped)
+  const [rfAnswer, setRfAnswer]             = useState(null);
+  // rfPlate: { veggie, grain, protein, fruit } — slot → item picked by child
+  const [rfPlate, setRfPlate]               = useState({});
+  // rfPickingSlot: which slot the child is currently picking for
+  const [rfPickingSlot, setRfPickingSlot]   = useState(null);
+
   // ── Notify parent whether a game is actively playing ──────────────────────
   // onPlayingChange(true)  → phase === PLAYING and not yet finished (timer should tick)
   // onPlayingChange(false) → phase === LIST or SCORE, or breathe exercise is done
@@ -266,18 +277,25 @@ const HealthGame = ({ onBack, onXpEarned, isLocked = false, remainingSeconds = 0
     setActiveGameConfig(gameConfig);
     clearBreatheTimer();
     if (gameConfig.gameType === 'sort') {
-      setRoundItems(shuffle(gameConfig.items));
+      // Rainbow Food: sample 10 random items; binary sort games use all items
+      const pool = gameConfig.sortMode === 'category'
+        ? shuffle(gameConfig.allItems).slice(0, 10)
+        : shuffle(gameConfig.items);
+      setRoundItems(pool);
       setItemIndex(0); setAnswer(null); setCorrectCount(0);
+      setRfAnswer(null); setRfSubStage('sort'); setRfPlate({}); setRfPickingSlot(null);
       setHwShuffledSteps([]); setHwDoneIds(new Set()); setHwNextExpected(0); setHwErrorId(null);
       setBreathePhase('idle'); setBreatheCycle(0); setBreatheDone(false); setBubbleSize(80);
     } else if (gameConfig.gameType === 'ordered-tap') {
       setHwShuffledSteps(shuffle(gameConfig.steps));
       setHwDoneIds(new Set()); setHwNextExpected(0); setHwErrorId(null);
       setRoundItems([]); setItemIndex(0); setAnswer(null); setCorrectCount(0);
+      setRfAnswer(null); setRfSubStage('sort'); setRfPlate({}); setRfPickingSlot(null);
       setBreathePhase('idle'); setBreatheCycle(0); setBreatheDone(false); setBubbleSize(80);
     } else if (gameConfig.gameType === 'breathe') {
       setBreathePhase('idle'); setBreatheCycle(0); setBreatheDone(false); setBubbleSize(80);
       setRoundItems([]); setItemIndex(0); setAnswer(null); setCorrectCount(0);
+      setRfAnswer(null); setRfSubStage('sort'); setRfPlate({}); setRfPickingSlot(null);
       setHwShuffledSteps([]); setHwDoneIds(new Set()); setHwNextExpected(0); setHwErrorId(null);
     }
     setPhase(PHASE.PLAYING);
@@ -292,9 +310,55 @@ const HealthGame = ({ onBack, onXpEarned, isLocked = false, remainingSeconds = 0
     setHwErrorId(null);
     clearBreatheTimer();
     setBreathePhase('idle');
+    setBreatheDone(false);
+    setRfAnswer(null); setRfSubStage('sort'); setRfPlate({}); setRfPickingSlot(null);
   };
 
-  // ── Sort handlers ─────────────────────────────────────────────────────────
+  // ── Rainbow Food handlers ─────────────────────────────────────────────────
+  const handleRfSortTap = (categoryValue) => {
+    if (rfAnswer !== null || !currentItem) return;
+    setRfAnswer(categoryValue);
+    // No correctCount for category game — no penalty, no score
+  };
+
+  const handleRfNext = () => {
+    const next = itemIndex + 1;
+    if (next < totalItems) {
+      setItemIndex(next);
+      setRfAnswer(null);
+    } else {
+      // Stage A done → move to Stage B (plate picker)
+      setRfSubStage('plate');
+      setRfAnswer(null);
+    }
+  };
+
+  // Plate picker: pick which slot we're filling
+  const handleRfSlotTap = (slotKey) => {
+    setRfPickingSlot(slotKey);
+  };
+
+  // Plate picker: child picks a food item for the active slot
+  const handleRfFoodPick = (item) => {
+    if (!rfPickingSlot) return;
+    const updated = { ...rfPlate, [rfPickingSlot]: item };
+    setRfPlate(updated);
+    setRfPickingSlot(null);
+
+    // Check if all slots filled
+    const slots = activeGameConfig.platePicker.slots;
+    const allFilled = slots.every((s) => updated[s.slot]);
+    if (allFilled) {
+      // Both stages done → award XP and go to score
+      if (typeof onXpEarned === 'function') {
+        onXpEarned(activeGameConfig.id, 'game', activeGameConfig.xpReward ?? 10);
+      }
+      setRfSubStage('done');
+      setPhase(PHASE.SCORE);
+    }
+  };
+
+  // ── Sort handlers (binary — Germ Buster only after rename) ───────────────
   const handleSortTap = (tapValue) => {
     if (isAnswered || !currentItem || !activeGameConfig) return;
     setAnswer(tapValue);
@@ -393,7 +457,185 @@ const HealthGame = ({ onBack, onXpEarned, isLocked = false, remainingSeconds = 0
     );
   }
 
-  // ── PHASE: PLAYING — sort ─────────────────────────────────────────────────
+  // ── PHASE: PLAYING — Rainbow Food Challenge (category sort + plate picker) ──
+  if (phase === PHASE.PLAYING && activeGameConfig?.id === rainbowFoodGame.id) {
+    const cfg = activeGameConfig;
+
+    // ── Stage A: sorting cards ──────────────────────────────────────────────
+    if (rfSubStage === 'sort' && currentItem) {
+      const correctGroup = currentItem[cfg.correctnessField];
+      const isCorrect    = rfAnswer === correctGroup;
+      const correctOpt   = cfg.sortOptions.find((o) => o.value === correctGroup);
+
+      return (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <KidsBackBtn onClick={returnToList} label="Back to game list">← Games</KidsBackBtn>
+            <span className="text-[12px] text-on-surface-variant font-body">{cfg.emoji} {cfg.title}</span>
+          </div>
+          <CountdownPill remainingSeconds={remainingSeconds} />
+
+          {/* Progress bar */}
+          <div>
+            <div className="w-full rounded-full h-2.5 overflow-hidden" style={{ background: 'rgba(88,86,214,0.10)' }}
+              role="progressbar" aria-valuenow={itemIndex + 1} aria-valuemin={1} aria-valuemax={totalItems}
+              aria-label={`Food ${itemIndex + 1} of ${totalItems}`}>
+              <div className="h-full rounded-full transition-all duration-300"
+                style={{ width: `${((itemIndex + (rfAnswer !== null ? 1 : 0)) / totalItems) * 100}%`, background: 'linear-gradient(90deg,#16A34A,#4ADE80)' }} />
+            </div>
+            <p className="text-[11px] text-on-surface-variant mt-0.5 text-right font-body">{itemIndex + 1} / {totalItems}</p>
+          </div>
+
+          {/* Food card */}
+          <KidsGlassCard
+            className="p-6 text-center transition-colors duration-200"
+            style={rfAnswer !== null ? {
+              background: isCorrect ? 'rgba(240,253,244,0.92)' : 'rgba(255,251,235,0.92)',
+              border: isCorrect ? '1.5px solid rgba(22,163,74,0.30)' : '1.5px solid rgba(245,158,11,0.30)',
+            } : {}}
+          >
+            <p className="text-[64px] leading-none mb-3 select-none" aria-hidden="true"
+              style={{ filter: 'drop-shadow(0 2px 6px rgba(0,0,0,0.12))' }}>{currentItem.emoji}</p>
+            <p className="text-[18px] font-extrabold text-on-surface font-display">{currentItem.name}</p>
+
+            {rfAnswer !== null && (
+              <div className="mt-3 space-y-1.5">
+                {isCorrect ? (
+                  <p className="text-[13px] font-bold text-green-700">
+                    ✅ Correct! It's a {correctOpt?.label}!
+                  </p>
+                ) : (
+                  <p className="text-[13px] font-bold text-amber-700">
+                    Good try! {currentItem.name} is a <strong>{correctOpt?.label}</strong> {correctOpt?.emoji}
+                  </p>
+                )}
+                <p className="text-[12px] text-on-surface-variant leading-snug">{currentItem.funFact}</p>
+              </div>
+            )}
+            {rfAnswer === null && (
+              <p className="text-[13px] text-on-surface-variant mt-2 font-body">{cfg.promptText}</p>
+            )}
+          </KidsGlassCard>
+
+          {/* Four category buttons */}
+          {rfAnswer === null && (
+            <div className="grid grid-cols-2 gap-3">
+              {cfg.sortOptions.map((opt) => (
+                <button
+                  key={opt.value}
+                  onClick={() => handleRfSortTap(opt.value)}
+                  className={`flex flex-col items-center gap-1.5 py-3 px-2 rounded-2xl border-2 ${opt.bg} ${opt.border} ${opt.textColor} font-bold text-[12px] active:scale-95 transition-transform focus:outline-none focus:ring-2 ${opt.ringColor} min-h-[72px]`}
+                  aria-label={opt.label}
+                >
+                  <span className="text-[24px]" aria-hidden="true">{opt.emoji}</span>
+                  <span className="text-center leading-tight">{opt.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {rfAnswer !== null && (
+            <KidsBtn onClick={handleRfNext}>
+              {itemIndex + 1 < totalItems ? 'Next food →' : 'Build your plate! 🍽️'}
+            </KidsBtn>
+          )}
+        </div>
+      );
+    }
+
+    // ── Stage B: plate picker ───────────────────────────────────────────────
+    if (rfSubStage === 'plate') {
+      const slots = cfg.platePicker.slots;
+      // Foods available for the slot being picked
+      const pickingSlotDef = rfPickingSlot
+        ? slots.find((s) => s.slot === rfPickingSlot) : null;
+      const availableFoods = pickingSlotDef
+        ? cfg.allItems.filter((f) => f.group === pickingSlotDef.group)
+        : [];
+
+      return (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <KidsBackBtn onClick={returnToList} label="Back to game list">← Games</KidsBackBtn>
+            <span className="text-[12px] text-on-surface-variant font-body">{cfg.emoji} {cfg.title}</span>
+          </div>
+          <CountdownPill remainingSeconds={remainingSeconds} />
+
+          <div className="text-center space-y-1">
+            <p className="text-[16px] font-extrabold text-on-surface font-display">Build Your Plate! 🍽️</p>
+            <p className="text-[12px] text-on-surface-variant font-body">
+              Tap each slot and pick a food to build a balanced meal.
+            </p>
+          </div>
+
+          {/* Plate grid */}
+          <div className="grid grid-cols-2 gap-3">
+            {slots.map((slotDef) => {
+              const picked = rfPlate[slotDef.slot];
+              const isPickingThis = rfPickingSlot === slotDef.slot;
+              return (
+                <button
+                  key={slotDef.slot}
+                  onClick={() => handleRfSlotTap(slotDef.slot)}
+                  className={[
+                    'flex flex-col items-center gap-2 p-4 rounded-2xl border-2 transition-all active:scale-95 focus:outline-none focus:ring-2 focus:ring-green-400',
+                    picked
+                      ? 'bg-green-50 border-green-300'
+                      : isPickingThis
+                      ? 'bg-indigo-50 border-indigo-300'
+                      : 'bg-white/70 border-white/60',
+                  ].join(' ')}
+                  aria-label={`${slotDef.label} — ${picked ? picked.name : 'tap to pick'}`}
+                >
+                  <span className="text-[28px]" aria-hidden="true">
+                    {picked ? picked.emoji : slotDef.emoji}
+                  </span>
+                  <span className="text-[11px] font-bold text-on-surface-variant leading-tight">
+                    {slotDef.label}
+                  </span>
+                  {picked ? (
+                    <span className="text-[12px] font-semibold text-green-700">{picked.name}</span>
+                  ) : (
+                    <span className="text-[11px] text-on-surface-variant/60">tap to choose</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Food picker list for selected slot */}
+          {rfPickingSlot && (
+            <div className="space-y-2">
+              <p className="text-[12px] font-semibold text-on-surface-variant">
+                Pick a {pickingSlotDef?.label}:
+              </p>
+              <div className="grid grid-cols-3 gap-2">
+                {availableFoods.map((food) => (
+                  <button
+                    key={food.name}
+                    onClick={() => handleRfFoodPick(food)}
+                    className="flex flex-col items-center gap-1 py-3 px-1 rounded-2xl border-2 bg-white/80 border-white/60 hover:bg-green-50 hover:border-green-300 active:scale-95 transition-all focus:outline-none focus:ring-2 focus:ring-green-400"
+                    aria-label={food.name}
+                  >
+                    <span className="text-[26px]" aria-hidden="true">{food.emoji}</span>
+                    <span className="text-[10px] font-semibold text-on-surface leading-tight text-center">{food.name}</span>
+                  </button>
+                ))}
+              </div>
+              <button
+                onClick={() => setRfPickingSlot(null)}
+                className="w-full py-2 text-[12px] text-on-surface-variant hover:text-on-surface transition-colors focus:outline-none"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+        </div>
+      );
+    }
+  }
+
+  // ── PHASE: PLAYING — sort (binary: Germ Buster) ───────────────────────────
   if (phase === PHASE.PLAYING && activeGameConfig?.gameType === 'sort' && currentItem) {
     const { sortLabels, promptText } = activeGameConfig;
     return (
@@ -608,13 +850,66 @@ const HealthGame = ({ onBack, onXpEarned, isLocked = false, remainingSeconds = 0
         )}
 
         {!isIdle && !isDone && (
-          <p className="text-[11px] text-center text-on-surface-variant/55 font-body">Follow the bubble with your breath 🫧</p>
+          <div className="space-y-3">
+            <p className="text-[11px] text-center text-on-surface-variant/55 font-body">Follow the bubble with your breath 🫧</p>
+            <button
+              onClick={returnToList}
+              className="w-full py-2.5 rounded-2xl border border-on-surface-variant/20 text-[13px] font-semibold text-on-surface-variant hover:bg-on-surface-variant/5 active:scale-[0.98] transition-all focus:outline-none"
+              aria-label="Stop breathing exercise and return to game list"
+            >
+              Stop
+            </button>
+          </div>
         )}
       </div>
     );
   }
 
-  // ── PHASE: SCORE — sort games ─────────────────────────────────────────────
+  // ── PHASE: SCORE — Rainbow Food Challenge ────────────────────────────────
+  if (phase === PHASE.SCORE && activeGameConfig?.id === rainbowFoodGame.id) {
+    const cfg = activeGameConfig;
+    return (
+      <div className="space-y-4">
+        <KidsGlassCard className="p-6 text-center space-y-4">
+          <p className="text-[44px]" aria-hidden="true">🌈🍽️</p>
+          <h3 className="text-[18px] font-extrabold text-on-surface font-display">
+            Amazing — your plate is ready!
+          </h3>
+
+          {/* Show the built plate */}
+          <div className="grid grid-cols-4 gap-2">
+            {cfg.platePicker.slots.map((slotDef) => {
+              const picked = rfPlate[slotDef.slot];
+              return (
+                <div key={slotDef.slot} className="flex flex-col items-center gap-1">
+                  <span className="text-[28px]" aria-hidden="true">{picked?.emoji ?? slotDef.emoji}</span>
+                  <span className="text-[9px] text-on-surface-variant leading-tight text-center">{picked?.name ?? slotDef.label}</span>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Why variety matters */}
+          <div className="rounded-xl px-4 py-3 text-left"
+            style={{ background: 'rgba(22,163,74,0.08)', border: '1px solid rgba(22,163,74,0.20)' }}>
+            <p className="text-[11px] font-bold text-green-800 uppercase tracking-wide mb-1">Why variety matters</p>
+            <p className="text-[12px] text-green-700 leading-snug">{cfg.platePicker.whyVariety}</p>
+          </div>
+
+          <div className="rounded-xl px-4 py-2" style={{ background: 'rgba(251,191,36,0.15)', border: '1px solid rgba(251,191,36,0.30)' }}>
+            <p className="text-[13px] font-bold text-amber-700">+{cfg.xpReward} XP earned! 🌟</p>
+          </div>
+        </KidsGlassCard>
+        <div className="space-y-2">
+          <KidsBtn onClick={() => startGame(activeGameConfig)}>Play Again 🔄</KidsBtn>
+          <KidsOutlineBtn onClick={returnToList}>Choose Another Game</KidsOutlineBtn>
+          <button onClick={onBack} className="w-full py-2.5 text-[13px] text-on-surface-variant font-body hover:text-on-surface transition-colors">Back to Arogya Play</button>
+        </div>
+      </div>
+    );
+  }
+
+  // ── PHASE: SCORE — sort games (binary) ────────────────────────────────────
   if (phase === PHASE.SCORE && activeGameConfig?.gameType === 'sort') {
     const stars    = starsForScore(correctCount, totalItems);
     const msg      = activeGameConfig.scoreMessages[stars];

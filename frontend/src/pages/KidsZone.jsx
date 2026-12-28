@@ -107,6 +107,16 @@ const KidsZone = () => {
             />
           )}
 
+          {/* Privacy line — home only */}
+          {activeModule === MODULES.MENU && (
+            <p
+              className="text-center pt-4 pb-2"
+              style={{ fontSize: 11, color: '#9CA3AF', lineHeight: 1.5 }}
+            >
+              🔒 Designed with children's privacy in mind
+            </p>
+          )}
+
           {activeModule === MODULES.GAME && (
             <HealthGame
               key={`game-${moduleKey}`}
@@ -129,6 +139,7 @@ const KidsZone = () => {
           {activeModule === MODULES.STORY && (
             <HealthStory
               key={`story-${moduleKey}`}
+              uid={uid}
               onBack={handleBack}
               onXpEarned={handleXpEarned}
             />

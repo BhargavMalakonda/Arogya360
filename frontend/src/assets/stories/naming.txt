@@ -1,0 +1,5 @@
+frontend/src/assets/stories/
+├── raju/    opening.webp  learning.webp  resolution.webp
+├── priya/   opening.webp  learning.webp  resolution.webp
+├── arjun/   opening.webp  learning.webp  resolution.webp
+└── meera/   opening.webp  learning.webp  resolution.webp

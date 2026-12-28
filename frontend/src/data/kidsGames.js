@@ -16,41 +16,99 @@
  *      correctOrder {number} — 0-based index of where this step belongs in the sequence
  */
 
-// ── Game 1: Healthy Food Sort (type: sort) ────────────────────────────────────
-export const foodSortGame = {
-  id: 'food-sort',
+// ── Game 1: Rainbow Food Challenge (type: sort, sortMode: category) ───────────
+//
+// Stage A: 10 random foods shown one at a time, four category buttons.
+// Stage B: child builds a balanced plate (one pick per group).
+// 10 XP total, awarded once per local day on finishing both stages.
+//
+// sortMode: 'category' — correctnessField holds the correct category string;
+//   sortOptions is an array of { value, label, emoji, bg, border, textColor }.
+//
+// Stage B is triggered automatically after Stage A ends (all 10 items answered).
+// The HealthGame renderer handles both sub-stages internally when
+// activeGameConfig.gameType === 'sort' && activeGameConfig.sortMode === 'category'.
+export const rainbowFoodGame = {
+  id: 'rainbow-food',
   gameType: 'sort',
-  title: 'Healthy Food Sort',
-  emoji: '🥦',
-  description: 'Sort each food into Healthy or Unhealthy. How many can you get right?',
-  ageRange: '5–12',
-  xpPerCorrect: 2,
-  correctnessField: 'isHealthy',
-  promptText: 'Is this food healthy?',
-  sortLabels: {
-    positive: { emoji: '✅', label: 'Healthy' },
-    negative: { emoji: '❌', label: 'Unhealthy' },
-  },
-  scoreMessages: {
-    3: { stars: '🌟🌟🌟', text: 'Perfect! You are a Healthy Food Expert!' },
-    2: { stars: '⭐⭐',   text: 'Great job! You know your healthy foods!' },
-    1: { stars: '⭐',     text: 'Nice try! Read the fun facts and play again!' },
-    0: { stars: '💪',     text: 'Keep practising — you will get there!' },
-  },
-  items: [
-    { emoji: '🍎', name: 'Apple',          isHealthy: true,  funFact: 'Apples are full of vitamins and keep your teeth clean! 🦷' },
-    { emoji: '🥦', name: 'Broccoli',       isHealthy: true,  funFact: 'Broccoli is packed with vitamins that help your body fight germs! 💪' },
-    { emoji: '🍫', name: 'Chocolate Bar',  isHealthy: false, funFact: 'Chocolate bars have lots of sugar. A little is okay, but too much harms your teeth! 🍬' },
-    { emoji: '🥕', name: 'Carrot',         isHealthy: true,  funFact: 'Carrots help your eyes see better — even in dim light! 👀' },
-    { emoji: '🥤', name: 'Fizzy Drink',    isHealthy: false, funFact: 'Fizzy drinks are full of sugar and can harm your teeth and tummy. Water is better! 💧' },
-    { emoji: '🍌', name: 'Banana',         isHealthy: true,  funFact: 'Bananas give you quick energy and are great before exercise! 🏃' },
-    { emoji: '🍟', name: 'Fries',          isHealthy: false, funFact: 'Fries have lots of oil and salt. A small portion now and then is fine, but not every day! 🧂' },
-    { emoji: '🥛', name: 'Glass of Milk',  isHealthy: true,  funFact: 'Milk is full of calcium that builds strong bones and teeth! 🦴' },
-    { emoji: '🍭', name: 'Lollipop',       isHealthy: false, funFact: 'Lollipops are all sugar — they are a treat, not everyday food! 😬' },
-    { emoji: '🥚', name: 'Boiled Egg',     isHealthy: true,  funFact: 'Eggs are full of protein that helps your muscles grow and repair! 🥊' },
-    { emoji: '🍕', name: 'Pizza Slice',    isHealthy: false, funFact: 'Pizza can have lots of fat and salt. Homemade pizza with veggies is much healthier! 🫑' },
-    { emoji: '💧', name: 'Glass of Water', isHealthy: true,  funFact: 'Water keeps every part of your body working — aim for 6–8 glasses a day! 🚿' },
+  sortMode: 'category',
+  title: 'Rainbow Food Challenge',
+  emoji: '🌈',
+  description: 'Build a balanced plate by sorting foods into the right groups!',
+  ageRange: '6–10',
+  xpReward: 10,          // flat 10 XP on completing both stages
+  correctnessField: 'group',
+  promptText: 'Which food group does this belong to?',
+  sortOptions: [
+    {
+      value: 'fruit-veg',
+      label: 'Fruit & Vegetables',
+      emoji: '🥦',
+      bg: 'bg-green-50',
+      border: 'border-green-300',
+      textColor: 'text-green-800',
+      ringColor: 'focus:ring-green-400',
+    },
+    {
+      value: 'grains',
+      label: 'Grains & Energy',
+      emoji: '🌾',
+      bg: 'bg-yellow-50',
+      border: 'border-yellow-300',
+      textColor: 'text-yellow-800',
+      ringColor: 'focus:ring-yellow-400',
+    },
+    {
+      value: 'protein',
+      label: 'Protein Foods',
+      emoji: '💪',
+      bg: 'bg-orange-50',
+      border: 'border-orange-300',
+      textColor: 'text-orange-800',
+      ringColor: 'focus:ring-orange-400',
+    },
+    {
+      value: 'treats',
+      label: 'Treats & Sweets',
+      emoji: '🍬',
+      bg: 'bg-red-50',
+      border: 'border-red-300',
+      textColor: 'text-red-800',
+      ringColor: 'focus:ring-red-400',
+    },
   ],
+  // All 18 foods — 10 are sampled at random each session
+  allItems: [
+    { emoji: '🍎', name: 'Apple',         group: 'fruit-veg', funFact: 'Apples give you vitamins and fibre to keep your tummy happy!' },
+    { emoji: '🍌', name: 'Banana',        group: 'fruit-veg', funFact: 'Bananas are packed with potassium — great for your muscles!' },
+    { emoji: '🥕', name: 'Carrot',        group: 'fruit-veg', funFact: 'Carrots help your eyes see better in dim light!' },
+    { emoji: '🥬', name: 'Spinach',       group: 'fruit-veg', funFact: 'Spinach is full of iron — it helps carry oxygen in your blood!' },
+    { emoji: '🍚', name: 'Rice',          group: 'grains',    funFact: 'Rice gives your body steady energy to play and learn all day!' },
+    { emoji: '🫓', name: 'Roti',          group: 'grains',    funFact: 'Roti made from whole wheat gives you fibre and B vitamins!' },
+    { emoji: '🫔', name: 'Idli',          group: 'grains',    funFact: 'Idli is steamed, not fried — a light and healthy grain food!' },
+    { emoji: '🥞', name: 'Dosa',          group: 'grains',    funFact: 'Dosa is fermented — fermentation adds good bacteria for your gut!' },
+    { emoji: '🥣', name: 'Oats',          group: 'grains',    funFact: 'Oats have fibre that keeps you full and feeds your gut bacteria!' },
+    { emoji: '🥔', name: 'Potato',        group: 'grains',    funFact: 'Potatoes are an energy food — they provide vitamins C and B6 too!' },
+    { emoji: '🫘', name: 'Dal',           group: 'protein',   funFact: 'Dal (lentils) is full of plant protein and iron — a superfood!' },
+    { emoji: '🥛', name: 'Curd (Dahi)',   group: 'protein',   funFact: 'Curd has calcium for strong bones and good bacteria for your gut!' },
+    { emoji: '🥚', name: 'Egg',           group: 'protein',   funFact: 'Eggs contain all nine essential amino acids — a complete protein!' },
+    { emoji: '🫛', name: 'Beans',         group: 'protein',   funFact: 'Beans are high in plant protein and fibre — good for your heart!' },
+    { emoji: '🐟', name: 'Fish',          group: 'protein',   funFact: 'Fish has omega-3 fats that help your brain grow and think!' },
+    { emoji: '🍬', name: 'Sweets',        group: 'treats',    funFact: 'Sweets are treats — enjoy them sometimes, not every day!' },
+    { emoji: '🥤', name: 'Sugary Drink',  group: 'treats',    funFact: 'Sugary drinks have lots of hidden sugar — water is much better!' },
+    { emoji: '🍭', name: 'Candy',         group: 'treats',    funFact: 'Candy is high in sugar and low in nutrients — a sometimes food!' },
+  ],
+  // Plate picker (Stage B) — one pick per slot
+  platePicker: {
+    slots: [
+      { slot: 'veggie',  label: 'Vegetable',    group: 'fruit-veg', emoji: '🥦' },
+      { slot: 'grain',   label: 'Grain food',   group: 'grains',    emoji: '🌾' },
+      { slot: 'protein', label: 'Protein food', group: 'protein',   emoji: '💪' },
+      { slot: 'fruit',   label: 'Fruit',        group: 'fruit-veg', emoji: '🍎' },
+    ],
+    // Variety messages shown on completion, keyed by slot
+    whyVariety: 'Each food group gives your body something different — colour your plate like a rainbow every day!',
+  },
 };
 
 // ── Game 2: Germ Buster (type: sort) ─────────────────────────────────────────
@@ -139,11 +197,11 @@ export const breatheWithBubblesGame = {
 // ── Game catalogue ────────────────────────────────────────────────────────────
 const kidsGames = [
   {
-    id: foodSortGame.id,
-    title: foodSortGame.title,
-    emoji: foodSortGame.emoji,
-    description: foodSortGame.description,
-    ageRange: foodSortGame.ageRange,
+    id: rainbowFoodGame.id,
+    title: rainbowFoodGame.title,
+    emoji: rainbowFoodGame.emoji,
+    description: rainbowFoodGame.description,
+    ageRange: rainbowFoodGame.ageRange,
     color: 'bg-green-100 border-green-300',
     implemented: true,
   },
