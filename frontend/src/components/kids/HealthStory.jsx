@@ -71,9 +71,9 @@ const HealthStory = ({ onBack, onXpEarned }) => {
 
   const goNext = () => {
     if (isLastPage) {
-      // Award XP once on completion, via the prop callback
+      // Award XP once on completion — itemId is the story id for dedup
       if (typeof onXpEarned === 'function' && activeStory.xpReward > 0) {
-        onXpEarned(activeStory.xpReward, 'story');
+        onXpEarned(activeStory.id, 'story', activeStory.xpReward);
       }
       setPhase(PHASE.FINISH);
     } else {
@@ -96,7 +96,7 @@ const HealthStory = ({ onBack, onXpEarned }) => {
     return (
       <div className="space-y-4">
         <div className="flex items-center gap-3">
-          <KidsBackBtn onClick={onBack} label="Back to Kids Zone">← Back</KidsBackBtn>
+          <KidsBackBtn onClick={onBack} label="Back to Arogya Play">← Back</KidsBackBtn>
           <h2 className="text-[18px] font-bold text-on-surface font-display">📖 Health Stories</h2>
         </div>
         <p className="text-[13px] text-on-surface-variant font-body">Read fun stories about kids who stay healthy!</p>
@@ -195,7 +195,7 @@ const HealthStory = ({ onBack, onXpEarned }) => {
         </KidsGlassCard>
         <div className="space-y-2">
           <PrimaryButton onClick={returnToList} className="w-full">Read Another Story 📖</PrimaryButton>
-          <button onClick={onBack} className="w-full py-2.5 text-[13px] text-on-surface-variant font-body hover:text-on-surface transition-colors">Back to Kids Zone</button>
+          <button onClick={onBack} className="w-full py-2.5 text-[13px] text-on-surface-variant font-body hover:text-on-surface transition-colors">Back to Arogya Play</button>
         </div>
       </div>
     );

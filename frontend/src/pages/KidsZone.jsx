@@ -1,47 +1,34 @@
 /**
- * KidsZone.jsx
+ * KidsZone.jsx  — "Arogya Play"
  *
- * Main page for the Fun Mode — Kids Zone feature.
- * Route: /kids-zone  (defined in App.jsx — do not change the route here)
+ * Route: /kids-zone  (unchanged in App.jsx)
  *
- * Navigation strategy: LOCAL COMPONENT STATE
- * ─────────────────────────────────────────────
- * `activeModule` drives which view is shown:
- *   'menu'     → KidsMenu hub (default)
- *   'game'     → HealthGame
- *   'quiz'     → HealthQuiz
- *   'story'    → HealthStory
- *   'activity' → HealthActivity
+ * uid is read from AuthContext and passed to every progress function and
+ * child component so all localStorage keys are scoped per user.
  *
- * Nested React Router routes are intentionally NOT used — this keeps the
- * /kids-zone route path unchanged in App.jsx and self-contains all navigation
- * within this page.
+ * Reward wiring:
+ *   XP    — games, quizzes, stories: once per item id per local day.
+ *   Coins — daily activities only, 5 each, stored pending.
  *
- * Module remount on re-entry:
- * Each module receives a `key={moduleKey}` that resets to a new value each time
- * the user navigates back to the hub and then re-opens the same module. This
- * ensures the module starts fresh (e.g. HealthGame reshuffles items, HealthQuiz
- * returns to the list screen) rather than resuming mid-session state.
- *
- * XP wiring:
- * handleXpEarned(amount, category) is passed as onXpEarned to ALL FOUR modules.
- * It calls addProgress() from kidsProgress.js and bumps progressRefreshKey so
- * ProgressBadge re-reads localStorage immediately after any XP award.
- *
- * Architecture: frontend-only, local, deterministic.
- * No Gemini, no FastAPI, no Firestore, no external APIs.
+ * Game-time limit:
+ *   useGameTimer runs only while activeModule === 'game'.
+ *   It counts seconds while the tab is visible.
+ *   isLocked + remainingSeconds are passed to HealthGame which shows
+ *   the lock screen and countdown pill.
  */
 
 import React, { useState } from 'react';
-import KidsMenu from '../components/kids/KidsMenu';
+import { useAuth } from '../context/AuthContext';
+import ArogyaPlayMenu from '../components/kids/ArogyaPlayMenu';
 import HealthGame from '../components/kids/HealthGame';
 import HealthQuiz from '../components/kids/HealthQuiz';
 import HealthStory from '../components/kids/HealthStory';
 import HealthActivity from '../components/kids/HealthActivity';
-import ProgressBadge from '../components/kids/ProgressBadge';
-import { addProgress } from '../lib/kidsProgress';
+import ArogyaPlayHeader from '../components/kids/ArogyaPlayHeader';
+import ArogyaXPCard from '../components/kids/ArogyaXPCard';
+import { addXp } from '../lib/kidsProgress';
+import { useGameTimer } from '../hooks/useGameTimer';
 
-// ── Module ID constants ───────────────────────────────────────────────────────
 const MODULES = {
   MENU:     'menu',
   GAME:     'game',
@@ -50,111 +37,113 @@ const MODULES = {
   ACTIVITY: 'activity',
 };
 
-// ── Component ─────────────────────────────────────────────────────────────────
 const KidsZone = () => {
-  // Which module is currently shown
-  const [activeModule, setActiveModule] = useState(MODULES.MENU);
+  const { user } = useAuth();
+  const uid = user?.uid || 'guest';
 
-  // Incremented each time the user navigates back to the hub, so the next
-  // module open gets a fresh key and remounts cleanly.
-  const [moduleKey, setModuleKey] = useState(0);
-
-  // Drives ProgressBadge re-read after any XP award
+  const [activeModule, setActiveModule]             = useState(MODULES.MENU);
+  const [moduleKey, setModuleKey]                   = useState(0);
   const [progressRefreshKey, setProgressRefreshKey] = useState(0);
 
-  // ── Navigation helpers ────────────────────────────────────────────────────
+  // Tracks whether a game is actively in PLAYING phase (not list or score).
+  // HealthGame calls onPlayingChange to report its phase changes.
+  const [gameIsPlaying, setGameIsPlaying] = useState(false);
 
-  /** Open a module from the hub. */
-  const openModule = (moduleId) => {
-    setActiveModule(moduleId);
-  };
+  // ── Game-time timer — ticks only while a game is in PLAYING phase ─────────
+  const { isLocked, remainingSeconds } = useGameTimer({
+    uid,
+    active: activeModule === MODULES.GAME && gameIsPlaying,
+  });
 
-  /** Return to the hub from any module. Bumps moduleKey so re-opening remounts. */
+  const openModule = (moduleId) => setActiveModule(moduleId);
+
   const handleBack = () => {
+    setGameIsPlaying(false);
     setActiveModule(MODULES.MENU);
     setModuleKey((k) => k + 1);
   };
 
-  // ── XP handler (all four modules call this via onXpEarned prop) ───────────
-  /**
-   * Called by HealthGame, HealthQuiz, HealthStory, HealthActivity with
-   * (amount, category). Writes to localStorage via kidsProgress.js and
-   * bumps progressRefreshKey so ProgressBadge updates immediately.
-   *
-   * @param {number} amount    — XP to award
-   * @param {string} category  — 'game' | 'quiz' | 'story' | 'activity'
-   */
-  const handleXpEarned = (amount, category = 'game') => {
-    addProgress(amount, category);
+  const handleXpEarned = (itemId, category, points) => {
+    const { awarded } = addXp(uid, itemId, category, points);
+    if (awarded) setProgressRefreshKey((k) => k + 1);
+  };
+
+  const handleCoinEarned = () => {
     setProgressRefreshKey((k) => k + 1);
   };
 
-  // ── Render ────────────────────────────────────────────────────────────────
   return (
-    <div className="w-full max-w-[860px] mx-auto px-4 md:px-5 pt-5 pb-24 space-y-5 page-enter">
+    <div
+      className="min-h-screen w-full page-enter"
+      style={{
+        background: '#FAF8F5',
+        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif',
+      }}
+    >
+      <div className="max-w-[430px] mx-auto px-4 pt-5 pb-32">
 
-      {/* ── Page header — always visible ── */}
-      <div className="flex items-center justify-between px-1 pt-2">
-        <div>
-          <h1 className="text-[24px] md:text-[28px] font-extrabold text-on-surface leading-tight tracking-[-0.02em] font-display">
-            🌈 Kids Zone
-          </h1>
-          <p className="text-[12px] text-on-surface-variant font-body mt-0.5">
-            Fun Mode · Learn healthy habits!
-          </p>
-        </div>
-      </div>
-
-      {/* ── Healthy Hero progress badge — always visible ── */}
-      <ProgressBadge refreshKey={progressRefreshKey} />
-
-      {/* ── Module area ── */}
-      <div>
-
-        {/* Hub — four-card menu */}
         {activeModule === MODULES.MENU && (
-          <KidsMenu onSelect={openModule} />
-        )}
-
-        {/* Health Games
-            key={moduleKey} remounts the component each time the user re-enters,
-            so HealthGame reshuffles items rather than resuming a previous round. */}
-        {activeModule === MODULES.GAME && (
-          <HealthGame
-            key={`game-${moduleKey}`}
-            onBack={handleBack}
-            onXpEarned={handleXpEarned}
+          <ArogyaPlayHeader
+            uid={uid}
+            user={user}
+            refreshKey={progressRefreshKey}
+            onApprove={() => setProgressRefreshKey((k) => k + 1)}
           />
         )}
 
-        {/* Health Quizzes */}
-        {activeModule === MODULES.QUIZ && (
-          <HealthQuiz
-            key={`quiz-${moduleKey}`}
-            onBack={handleBack}
-            onXpEarned={handleXpEarned}
-          />
+        {activeModule === MODULES.MENU && (
+          <div className="mt-4">
+            <ArogyaXPCard uid={uid} refreshKey={progressRefreshKey} />
+          </div>
         )}
 
-        {/* Health Stories */}
-        {activeModule === MODULES.STORY && (
-          <HealthStory
-            key={`story-${moduleKey}`}
-            onBack={handleBack}
-            onXpEarned={handleXpEarned}
-          />
-        )}
+        <div className={activeModule === MODULES.MENU ? 'mt-6' : 'mt-2'}>
 
-        {/* Health Activities — daily checklist; remount so it re-reads
-            localStorage and applies the day-boundary reset check on re-entry. */}
-        {activeModule === MODULES.ACTIVITY && (
-          <HealthActivity
-            key={`activity-${moduleKey}`}
-            onBack={handleBack}
-            onXpEarned={handleXpEarned}
-          />
-        )}
+          {activeModule === MODULES.MENU && (
+            <ArogyaPlayMenu
+              uid={uid}
+              onSelect={openModule}
+              activityRefreshKey={progressRefreshKey}
+            />
+          )}
 
+          {activeModule === MODULES.GAME && (
+            <HealthGame
+              key={`game-${moduleKey}`}
+              onBack={handleBack}
+              onXpEarned={handleXpEarned}
+              isLocked={isLocked}
+              remainingSeconds={remainingSeconds}
+              onPlayingChange={setGameIsPlaying}
+            />
+          )}
+
+          {activeModule === MODULES.QUIZ && (
+            <HealthQuiz
+              key={`quiz-${moduleKey}`}
+              onBack={handleBack}
+              onXpEarned={handleXpEarned}
+            />
+          )}
+
+          {activeModule === MODULES.STORY && (
+            <HealthStory
+              key={`story-${moduleKey}`}
+              onBack={handleBack}
+              onXpEarned={handleXpEarned}
+            />
+          )}
+
+          {activeModule === MODULES.ACTIVITY && (
+            <HealthActivity
+              key={`activity-${moduleKey}`}
+              uid={uid}
+              onBack={handleBack}
+              onCoinEarned={handleCoinEarned}
+            />
+          )}
+
+        </div>
       </div>
     </div>
   );

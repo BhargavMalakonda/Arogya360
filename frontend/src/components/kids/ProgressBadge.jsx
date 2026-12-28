@@ -1,47 +1,40 @@
 /**
  * ProgressBadge.jsx
  *
- * Healthy Hero progress indicator for Kids Zone.
+ * Healthy Hero XP progress indicator.
+ * Used by any screen that wants to surface the user's current level + bar.
  *
- * Reads live from localStorage via kidsProgress.js on mount.
- * Re-reads whenever the `refreshKey` prop increments (parent bumps it
- * after calling addProgress so the badge updates without a page reload).
- *
- * No Firestore, no Firebase, no backend, no Gemini.
+ * Uses the uid-scoped progress API from kidsProgress.js.
+ * Badge level names have no emoji (removed per spec).
  *
  * Props:
+ *   uid        {string}  — Firebase uid (or 'guest')
  *   refreshKey {number}  — increment to trigger a re-read from localStorage
- *                          (e.g. pass Date.now() after calling addProgress)
  */
 
 import React, { useEffect, useState } from 'react';
 import {
   getProgress,
-  getBadgeForPoints,
-  getProgressFraction,
+  getBadgeForXp,
+  getXpFraction,
   BADGE_LEVELS,
 } from '../../lib/kidsProgress';
 
-const ProgressBadge = ({ refreshKey = 0 }) => {
-  const [progress, setProgress] = useState(() => getProgress());
+const ProgressBadge = ({ uid = 'guest', refreshKey = 0 }) => {
+  const [progress, setProgress] = useState(() => getProgress(uid));
 
-  // Re-read localStorage whenever refreshKey changes (parent signals a new award)
   useEffect(() => {
-    setProgress(getProgress());
-  }, [refreshKey]);
+    setProgress(getProgress(uid));
+  }, [uid, refreshKey]);
 
-  const { totalPoints, categoryPoints } = progress;
-  const badge = getBadgeForPoints(totalPoints);
-  const fraction = getProgressFraction(totalPoints);
-  const pct = Math.round(fraction * 100);
+  const { totalXp, categoryXp } = progress;
+  const badge    = getBadgeForXp(totalXp);
+  const fraction = getXpFraction(totalXp);
+  const pct      = Math.round(fraction * 100);
 
-  // Points until next badge (null if at max rank)
-  const pointsToNext = badge.nextAt !== null
-    ? badge.nextAt - totalPoints
-    : null;
+  const pointsToNext = badge.nextAt !== null ? badge.nextAt - totalXp : null;
 
-  // Per-category display — only show categories that have points
-  const earnedCategories = Object.entries(categoryPoints).filter(([, pts]) => pts > 0);
+  const earnedCategories = Object.entries(categoryXp || {}).filter(([, pts]) => pts > 0);
 
   return (
     <div
@@ -55,29 +48,29 @@ const ProgressBadge = ({ refreshKey = 0 }) => {
       }}
       className="flex flex-col gap-3 px-5 py-4"
       role="region"
-      aria-label="Healthy Hero progress"
+      aria-label="Arogya Play XP progress"
     >
       {/* Badge row */}
       <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <span className="text-[28px] leading-none" aria-hidden="true">{badge.emoji}</span>
-          <div>
-            <p className="text-[14px] font-bold text-amber-800 leading-tight font-display">{badge.label}</p>
-            <p className="text-[12px] text-amber-600 font-body">{totalPoints} XP earned</p>
-          </div>
+        <div>
+          <p className="text-[14px] font-bold text-amber-800 leading-tight font-display">
+            {badge.label}
+          </p>
+          <p className="text-[12px] text-amber-600 font-body tabular-nums">
+            {totalXp} XP earned
+          </p>
         </div>
 
-        {/* Next rank hint */}
         {pointsToNext !== null ? (
           <p className="text-[11px] text-amber-500 text-right font-body leading-snug">
-            {pointsToNext} XP to<br />
+            {pointsToNext} XP to{' '}
             <span className="font-bold text-amber-700">
-              {BADGE_LEVELS[BADGE_LEVELS.findIndex(b => b.label === badge.label) + 1]?.label}
+              {BADGE_LEVELS[BADGE_LEVELS.findIndex((b) => b.label === badge.label) + 1]?.label}
             </span>
           </p>
         ) : (
           <p className="text-[11px] text-amber-600 font-bold text-right font-display">
-            Max Rank!<br />🎉
+            Max Rank! 🎉
           </p>
         )}
       </div>
@@ -98,13 +91,12 @@ const ProgressBadge = ({ refreshKey = 0 }) => {
             style={{
               width: `${pct}%`,
               background: 'linear-gradient(90deg, #F59E0B 0%, #FCD34D 100%)',
-              boxShadow: '0 0 8px rgba(251,191,36,0.50)',
             }}
           />
         </div>
         <div className="flex justify-between mt-1">
-          <span className="text-[10px] text-amber-400 font-body">{badge.minPoints} XP</span>
-          <span className="text-[10px] text-amber-400 font-body">
+          <span className="text-[10px] text-amber-400 font-body tabular-nums">{badge.minXp} XP</span>
+          <span className="text-[10px] text-amber-400 font-body tabular-nums">
             {badge.nextAt !== null ? `${badge.nextAt} XP` : '🏆'}
           </span>
         </div>
@@ -112,14 +104,20 @@ const ProgressBadge = ({ refreshKey = 0 }) => {
 
       {/* Per-category breakdown */}
       {earnedCategories.length > 0 && (
-        <div className="flex flex-wrap gap-2 pt-1" style={{ borderTop: '1px solid rgba(251,191,36,0.20)' }}>
+        <div
+          className="flex flex-wrap gap-2 pt-1"
+          style={{ borderTop: '1px solid rgba(251,191,36,0.20)' }}
+        >
           {earnedCategories.map(([cat, pts]) => {
-            const ICONS = { game: '🎮', quiz: '🧠', story: '📖', activity: '🌟' };
+            const ICONS = { game: '🎮', quiz: '💡', story: '📖' };
             return (
               <span
                 key={cat}
-                className="flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] text-amber-700 font-body"
-                style={{ background: 'rgba(251,191,36,0.15)', border: '1px solid rgba(251,191,36,0.25)' }}
+                className="flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] text-amber-700 font-body tabular-nums"
+                style={{
+                  background: 'rgba(251,191,36,0.15)',
+                  border: '1px solid rgba(251,191,36,0.25)',
+                }}
               >
                 <span aria-hidden="true">{ICONS[cat] || '⭐'}</span>
                 {pts} XP

@@ -142,18 +142,11 @@ const HealthQuiz = ({ onBack, onXpEarned }) => {
       setSelected(null);
       setShowExplanation(false);
     } else {
-      // Quiz finished — award XP via the prop (KidsZone handles addProgress internally)
-      const xpEarned = (correctCount + (selected === currentQuestion.correct ? 0 : 0)) // count already updated
-        * (activeQuiz.xpReward ?? 2);
-
-      // Re-derive final correct count including this last answer
-      const finalCorrect = correctCount; // state already updated in handleOptionClick
-      const finalXp = finalCorrect * (activeQuiz.xpReward ?? 2);
-
+      // Award XP once per quiz id per day — itemId is the quiz id for dedup
+      const finalXp = correctCount * (activeQuiz.xpReward ?? 2);
       if (finalXp > 0 && typeof onXpEarned === 'function') {
-        onXpEarned(finalXp, 'quiz');
+        onXpEarned(activeQuiz.id, 'quiz', finalXp);
       }
-
       setPhase(PHASE.SCORE);
     }
   };
@@ -178,7 +171,7 @@ const HealthQuiz = ({ onBack, onXpEarned }) => {
     return (
       <div className="space-y-4">
         <div className="flex items-center gap-3">
-          <KidsBackBtn onClick={onBack} label="Back to Kids Zone">← Back</KidsBackBtn>
+          <KidsBackBtn onClick={onBack} label="Back to Arogya Play">← Back</KidsBackBtn>
           <h2 className="text-[18px] font-bold text-on-surface font-display">🧠 Health Quizzes</h2>
         </div>
 
@@ -346,7 +339,7 @@ const HealthQuiz = ({ onBack, onXpEarned }) => {
           </button>
           <button onClick={onBack}
             className="w-full py-2.5 text-[13px] text-on-surface-variant font-body hover:text-on-surface transition-colors">
-            Back to Kids Zone
+            Back to Arogya Play
           </button>
         </div>
       </div>

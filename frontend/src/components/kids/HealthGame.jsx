@@ -108,7 +108,111 @@ function shuffle(arr) {
   return a;
 }
 
-const HealthGame = ({ onBack, onXpEarned }) => {
+// ── Breathe exercise driver (module-level, no hooks) ─────────────────────────
+// Extracted from the component so the recursive call does not reference a
+// useCallback before it is declared. All React state interaction goes through
+// the stable setter functions passed in via the `ctx` object.
+function _runBreatheCycle(cycleIndex, config, gameId, ctx) {
+  const {
+    totalCycles, inhaleDuration, holdDuration,
+    exhaleDuration, gapDuration, xpReward,
+  } = config;
+  const {
+    setBreathePhase, setBubbleSize, setBreatheCycle,
+    setBreatheDone, breatheTimerRef, onXpEarned,
+  } = ctx;
+
+  setBreathePhase('inhale');
+  setBubbleSize(200);
+
+  breatheTimerRef.current = setTimeout(() => {
+    setBreathePhase('hold');
+
+    breatheTimerRef.current = setTimeout(() => {
+      setBreathePhase('exhale');
+      setBubbleSize(80);
+
+      breatheTimerRef.current = setTimeout(() => {
+        const nextCycle = cycleIndex + 1;
+        setBreatheCycle(nextCycle);
+
+        if (nextCycle < totalCycles) {
+          breatheTimerRef.current = setTimeout(() => {
+            _runBreatheCycle(nextCycle, config, gameId, ctx);
+          }, gapDuration);
+        } else {
+          setBreathePhase('done');
+          setBreatheDone(true);
+          if (typeof onXpEarned === 'function') onXpEarned(gameId, 'game', xpReward ?? 5);
+        }
+      }, exhaleDuration);
+    }, holdDuration);
+  }, inhaleDuration);
+}
+
+// ── Countdown pill — shown at top of every game screen ───────────────────────
+const CountdownPill = ({ remainingSeconds }) => {
+  const mins = Math.floor(remainingSeconds / 60);
+  const secs = remainingSeconds % 60;
+  const label = mins > 0
+    ? `${mins}m ${String(secs).padStart(2, '0')}s left`
+    : `${secs}s left`;
+  // Colour shifts: green → amber under 3 min → red under 1 min
+  const bg    = remainingSeconds < 60  ? 'rgba(239,68,68,0.10)'   :
+                remainingSeconds < 180 ? 'rgba(245,158,11,0.12)'  :
+                                         'rgba(22,163,74,0.08)';
+  const color = remainingSeconds < 60  ? '#DC2626' :
+                remainingSeconds < 180 ? '#B45309' :
+                                         '#15803D';
+  return (
+    <div
+      className="flex items-center justify-end mb-2"
+      aria-live="polite"
+      aria-atomic="true"
+    >
+      <span
+        className="tabular-nums font-semibold"
+        style={{ fontSize: 11, color, background: bg, padding: '3px 10px', borderRadius: 20, border: `1px solid ${color}22` }}
+      >
+        ⏱ {label}
+      </span>
+    </div>
+  );
+};
+
+// ── Lock screen — shown when daily limit is reached ───────────────────────────
+const GameLockScreen = ({ onBack }) => (
+  <div className="flex flex-col items-center justify-center text-center py-10 space-y-5">
+    <div style={{ fontSize: 56 }} aria-hidden="true">🌟</div>
+    <h2
+      className="font-bold"
+      style={{ fontSize: 20, color: '#111827', letterSpacing: '-0.3px', maxWidth: 280, lineHeight: 1.3 }}
+    >
+      Great work! Now try your healthy habits in real life.
+    </h2>
+    <p style={{ fontSize: 13, color: '#9CA3AF', maxWidth: 260, lineHeight: 1.5 }}>
+      You've reached today's game time limit. Come back tomorrow for more games!
+    </p>
+    <button
+      onClick={onBack}
+      style={{
+        marginTop: 8,
+        padding: '12px 28px',
+        borderRadius: 16,
+        border: 'none',
+        background: 'linear-gradient(135deg,#706DF2,#5856D6)',
+        color: '#FFFFFF',
+        fontSize: 14,
+        fontWeight: 700,
+        cursor: 'pointer',
+      }}
+    >
+      ← Back to Arogya Play
+    </button>
+  </div>
+);
+
+const HealthGame = ({ onBack, onXpEarned, isLocked = false, remainingSeconds = 0, onPlayingChange }) => {
   const [phase, setPhase]                       = useState(PHASE.LIST);
   const [activeGameConfig, setActiveGameConfig] = useState(null);
 
@@ -142,6 +246,15 @@ const HealthGame = ({ onBack, onXpEarned }) => {
 
   // Cancel breathing timer on unmount so it can't fire after the component is gone
   useEffect(() => () => clearBreatheTimer(), []);
+
+  // ── Notify parent whether a game is actively playing ──────────────────────
+  // onPlayingChange(true)  → phase === PLAYING and not yet finished (timer should tick)
+  // onPlayingChange(false) → phase === LIST or SCORE, or breathe exercise is done
+  useEffect(() => {
+    if (typeof onPlayingChange === 'function') {
+      onPlayingChange(phase === PHASE.PLAYING && !breatheDone);
+    }
+  }, [phase, breatheDone, onPlayingChange]);
 
   // Derived sort values
   const currentItem = roundItems[itemIndex] ?? null;
@@ -193,7 +306,8 @@ const HealthGame = ({ onBack, onXpEarned }) => {
     if (next < totalItems) { setItemIndex(next); setAnswer(null); }
     else {
       const xp = correctCount * (activeGameConfig.xpPerCorrect ?? 2);
-      if (xp > 0 && typeof onXpEarned === 'function') onXpEarned(xp, 'game');
+      // itemId = game id for once-per-day dedup
+      if (xp > 0 && typeof onXpEarned === 'function') onXpEarned(activeGameConfig.id, 'game', xp);
       setPhase(PHASE.SCORE);
     }
   };
@@ -216,7 +330,7 @@ const HealthGame = ({ onBack, onXpEarned }) => {
       const newNext = hwNextExpected + 1;
       setHwNextExpected(newNext);
       if (newNext === activeGameConfig.steps.length) {
-        if (typeof onXpEarned === 'function') onXpEarned(activeGameConfig.xpReward ?? 10, 'game');
+        if (typeof onXpEarned === 'function') onXpEarned(activeGameConfig.id, 'game', activeGameConfig.xpReward ?? 10);
         setPhase(PHASE.SCORE);
       }
     } else {
@@ -227,54 +341,37 @@ const HealthGame = ({ onBack, onXpEarned }) => {
   };
 
   // ── Breathe exercise driver ───────────────────────────────────────────────
-  // Runs a single inhale→hold→exhale cycle, then schedules the next or finishes.
-  // All timers held in breatheTimerRef so they can be cancelled cleanly on nav.
-  const runBreatheCycle = useCallback((cycleIndex, config) => {
-    const { totalCycles, inhaleDuration, holdDuration, exhaleDuration, gapDuration, xpReward } = config;
+  // Defined as a module-level function (see `runBreatheCycle` below the component).
+  // Called via a stable useCallback that closes only over the stable state setters
+  // and onXpEarned prop.
+  const runBreatheCycle = useCallback(
+    (cycleIndex, config, gameId) =>
+      _runBreatheCycle(cycleIndex, config, gameId, {
+        setBreathePhase,
+        setBubbleSize,
+        setBreatheCycle,
+        setBreatheDone,
+        breatheTimerRef,
+        onXpEarned,
+      }),
+    [onXpEarned],
+  );
 
-    // INHALE — bubble grows
-    setBreathePhase('inhale');
-    setBubbleSize(200);
-
-    breatheTimerRef.current = setTimeout(() => {
-      // HOLD
-      setBreathePhase('hold');
-
-      breatheTimerRef.current = setTimeout(() => {
-        // EXHALE — bubble shrinks
-        setBreathePhase('exhale');
-        setBubbleSize(80);
-
-        breatheTimerRef.current = setTimeout(() => {
-          const nextCycle = cycleIndex + 1;
-          setBreatheCycle(nextCycle);
-
-          if (nextCycle < totalCycles) {
-            // Gap before next cycle
-            breatheTimerRef.current = setTimeout(() => {
-              runBreatheCycle(nextCycle, config);
-            }, gapDuration);
-          } else {
-            // All cycles done
-            setBreathePhase('done');
-            setBreatheDone(true);
-            if (typeof onXpEarned === 'function') onXpEarned(xpReward ?? 5, 'game');
-          }
-        }, exhaleDuration);
-      }, holdDuration);
-    }, inhaleDuration);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onXpEarned]);
+  // ── Lock screen — shown immediately if daily limit is reached ──────────────
+  if (isLocked) {
+    return <GameLockScreen onBack={onBack} />;
+  }
 
   // ── PHASE: LIST ───────────────────────────────────────────────────────────
   if (phase === PHASE.LIST) {
     return (
       <div className="space-y-4">
         <div className="flex items-center gap-3">
-          <KidsBackBtn onClick={onBack} label="Back to Kids Zone">← Back</KidsBackBtn>
+          <KidsBackBtn onClick={onBack} label="Back to Arogya Play">← Back</KidsBackBtn>
           <h2 className="text-[18px] font-bold text-on-surface font-display">🎮 Health Games</h2>
         </div>
         <p className="text-[13px] text-on-surface-variant font-body">Play fun games that teach you healthy habits!</p>
+        <CountdownPill remainingSeconds={remainingSeconds} />
         <div className="grid grid-cols-2 gap-3">
           {kidsGames.map((game) => (
             <button
@@ -305,6 +402,7 @@ const HealthGame = ({ onBack, onXpEarned }) => {
           <KidsBackBtn onClick={returnToList} label="Back to game list">← Games</KidsBackBtn>
           <span className="text-[12px] text-on-surface-variant font-body">{activeGameConfig.emoji} {activeGameConfig.title}</span>
         </div>
+        <CountdownPill remainingSeconds={remainingSeconds} />
 
         <div>
           <div className="w-full rounded-full h-2.5 overflow-hidden" style={{ background: 'rgba(88,86,214,0.10)' }}
@@ -370,6 +468,7 @@ const HealthGame = ({ onBack, onXpEarned }) => {
           <KidsBackBtn onClick={returnToList} label="Back to game list">← Games</KidsBackBtn>
           <span className="text-[12px] text-on-surface-variant font-body">{activeGameConfig.emoji} {activeGameConfig.title}</span>
         </div>
+        <CountdownPill remainingSeconds={remainingSeconds} />
 
         <div>
           <div className="w-full rounded-full h-2.5 overflow-hidden" style={{ background: 'rgba(59,130,246,0.12)' }}
@@ -462,6 +561,7 @@ const HealthGame = ({ onBack, onXpEarned }) => {
           <KidsBackBtn onClick={returnToList} label="Back to game list">← Games</KidsBackBtn>
           <span className="text-[12px] text-on-surface-variant font-body">{emoji} {title}</span>
         </div>
+        <CountdownPill remainingSeconds={remainingSeconds} />
 
         {!isIdle && (
           <p className="text-[11px] text-center text-on-surface-variant font-body">
@@ -497,13 +597,13 @@ const HealthGame = ({ onBack, onXpEarned }) => {
           </p>
         </div>
 
-        {isIdle && <KidsBtn onClick={() => runBreatheCycle(0, activeGameConfig)}>Start Breathing 🫧</KidsBtn>}
+        {isIdle && <KidsBtn onClick={() => runBreatheCycle(0, activeGameConfig, activeGameConfig.id)}>Start Breathing 🫧</KidsBtn>}
 
         {isDone && (
           <div className="space-y-2">
             <KidsBtn onClick={() => startGame(activeGameConfig)}>Do It Again 🔄</KidsBtn>
             <KidsOutlineBtn onClick={returnToList}>Choose Another Game</KidsOutlineBtn>
-            <button onClick={onBack} className="w-full py-2.5 text-[13px] text-on-surface-variant font-body hover:text-on-surface transition-colors">Back to Kids Zone</button>
+            <button onClick={onBack} className="w-full py-2.5 text-[13px] text-on-surface-variant font-body hover:text-on-surface transition-colors">Back to Arogya Play</button>
           </div>
         )}
 
@@ -543,7 +643,7 @@ const HealthGame = ({ onBack, onXpEarned }) => {
         <div className="space-y-2">
           <KidsBtn onClick={() => startGame(activeGameConfig)}>Play Again 🔄</KidsBtn>
           <KidsOutlineBtn onClick={returnToList}>Choose Another Game</KidsOutlineBtn>
-          <button onClick={onBack} className="w-full py-2.5 text-[13px] text-on-surface-variant font-body hover:text-on-surface transition-colors">Back to Kids Zone</button>
+          <button onClick={onBack} className="w-full py-2.5 text-[13px] text-on-surface-variant font-body hover:text-on-surface transition-colors">Back to Arogya Play</button>
         </div>
       </div>
     );
@@ -568,7 +668,7 @@ const HealthGame = ({ onBack, onXpEarned }) => {
         <div className="space-y-2">
           <KidsBtn onClick={() => startGame(activeGameConfig)}>Play Again 🔄</KidsBtn>
           <KidsOutlineBtn onClick={returnToList}>Choose Another Game</KidsOutlineBtn>
-          <button onClick={onBack} className="w-full py-2.5 text-[13px] text-on-surface-variant font-body hover:text-on-surface transition-colors">Back to Kids Zone</button>
+          <button onClick={onBack} className="w-full py-2.5 text-[13px] text-on-surface-variant font-body hover:text-on-surface transition-colors">Back to Arogya Play</button>
         </div>
       </div>
     );

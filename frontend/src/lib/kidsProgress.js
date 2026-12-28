@@ -1,168 +1,340 @@
 /**
  * kidsProgress.js
  *
- * Local-only Healthy Hero progress utility.
- * Storage: localStorage key "kidsZoneProgress".
- * No Firestore, no Firebase, no backend, no Gemini.
+ * Uid-scoped progress store for Arogya Play.
  *
- * Schema (stored as JSON):
+ * localStorage key: "kidsProgress_<uid>"
+ * All public functions accept a uid string as their first argument.
+ * If uid is falsy the key falls back to "kidsProgress_guest" so the
+ * page still works before the auth context resolves.
+ *
+ * ── XP (games, quizzes, stories) ───────────────────────────────────────────
+ * Earned once per item id per local calendar day.
+ * "Item id" means: game id, quiz id, or story id.
+ * addXp(uid, itemId, category, points) is idempotent — a second call with
+ * the same uid+itemId on the same local date returns the current state
+ * unchanged.
+ *
+ * ── Coins (daily activities only) ──────────────────────────────────────────
+ * 5 coins per activity id per local calendar day.
+ * Stored as "pending" until a parent approves them (future feature).
+ * addCoin(uid, activityId) awards 5 pending coins, once per day per id.
+ * getPendingCoins(uid) returns the current pending total.
+ * getTotalCoins(uid) returns pending + approved combined.
+ *
+ * ── Badge levels ────────────────────────────────────────────────────────────
+ * Derived from totalXp. No emoji — level name only.
+ *   0   – 49   → Health Rookie
+ *   50  – 149  → Health Explorer
+ *   150 – 299  → Health Champion
+ *   300 – 499  → Healthy Hero
+ *   500+       → Super Hero
+ *
+ * ── Storage schema ──────────────────────────────────────────────────────────
  * {
- *   "totalPoints": number,          // cumulative XP across all categories
- *   "categoryPoints": {             // per-category breakdown
- *     "game":     number,
- *     "quiz":     number,
- *     "story":    number,
- *     "activity": number
+ *   "totalXp": number,
+ *   "categoryXp": { "game": n, "quiz": n, "story": n },
+ *   "xpAwardedToday": {           // reset each new local day
+ *     "<YYYY-MM-DD>": { "<itemId>": true }
  *   },
- *   "lastUpdated": string           // ISO 8601 timestamp of last addProgress() call
+ *   "coins": {
+ *     "pending":  number,
+ *     "approved": number,
+ *     "awardedToday": {           // reset each new local day
+ *       "<YYYY-MM-DD>": { "<activityId>": true }
+ *     }
+ *   },
+ *   "lastUpdated": "<ISO timestamp>"
  * }
  *
- * Badge levels (deterministic, derived from totalPoints):
- *   0   – 49   → Health Rookie    🌱
- *   50  – 149  → Health Explorer  🏅
- *   150 – 299  → Health Champion  ⭐
- *   300 – 499  → Healthy Hero     🦸
- *   500+       → Super Hero       🌟
+ * No Firestore, no Firebase, no backend, no Gemini.
  */
 
-const STORAGE_KEY = 'kidsZoneProgress';
+// ── Date helper — always local calendar date ──────────────────────────────────
+export function todayLocalISO() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
 
-const VALID_CATEGORIES = ['game', 'quiz', 'story', 'activity'];
+// ── Storage key ───────────────────────────────────────────────────────────────
+function storageKey(uid) {
+  return `kidsProgress_${uid || 'guest'}`;
+}
 
-// ── Badge definitions ─────────────────────────────────────────────────────────
+// ── Badge definitions — no emoji ──────────────────────────────────────────────
 export const BADGE_LEVELS = [
-  { minPoints: 0,   label: 'Health Rookie',    emoji: '🌱', nextAt: 50   },
-  { minPoints: 50,  label: 'Health Explorer',  emoji: '🏅', nextAt: 150  },
-  { minPoints: 150, label: 'Health Champion',  emoji: '⭐', nextAt: 300  },
-  { minPoints: 300, label: 'Healthy Hero',     emoji: '🦸', nextAt: 500  },
-  { minPoints: 500, label: 'Super Hero',       emoji: '🌟', nextAt: null }, // max rank
+  { minXp: 0,   label: 'Health Rookie',   nextAt: 50   },
+  { minXp: 50,  label: 'Health Explorer', nextAt: 150  },
+  { minXp: 150, label: 'Health Champion', nextAt: 300  },
+  { minXp: 300, label: 'Healthy Hero',    nextAt: 500  },
+  { minXp: 500, label: 'Super Hero',      nextAt: null },
 ];
 
-/**
- * Returns the badge entry for a given total-points value.
- * @param {number} totalPoints
- * @returns {{ minPoints, label, emoji, nextAt }}
- */
-export function getBadgeForPoints(totalPoints) {
+export function getBadgeForXp(totalXp) {
   for (let i = BADGE_LEVELS.length - 1; i >= 0; i--) {
-    if (totalPoints >= BADGE_LEVELS[i].minPoints) {
-      return BADGE_LEVELS[i];
-    }
+    if (totalXp >= BADGE_LEVELS[i].minXp) return BADGE_LEVELS[i];
   }
   return BADGE_LEVELS[0];
 }
 
-/**
- * Computes what fraction (0–1) of the way the user is toward the next badge.
- * Returns 1 if they are at max rank.
- * @param {number} totalPoints
- * @returns {number}  value in [0, 1]
- */
-export function getProgressFraction(totalPoints) {
-  const badge = getBadgeForPoints(totalPoints);
-  if (badge.nextAt === null) return 1; // max rank — full bar
-  const span = badge.nextAt - badge.minPoints;
-  const earned = totalPoints - badge.minPoints;
+/** Returns 0–1 fraction of progress toward the next badge. 1 at max rank. */
+export function getXpFraction(totalXp) {
+  const badge = getBadgeForXp(totalXp);
+  if (badge.nextAt === null) return 1;
+  const span   = badge.nextAt - badge.minXp;
+  const earned = totalXp - badge.minXp;
   return Math.min(1, Math.max(0, earned / span));
 }
 
-// ── Default/empty progress object ────────────────────────────────────────────
-function defaultProgress() {
+// ── Default state ─────────────────────────────────────────────────────────────
+function defaultState() {
   return {
-    totalPoints: 0,
-    categoryPoints: { game: 0, quiz: 0, story: 0, activity: 0 },
+    totalXp:        0,
+    categoryXp:     { game: 0, quiz: 0, story: 0 },
+    xpAwardedToday: {},
+    coins: {
+      pending:      0,
+      approved:     0,
+      awardedToday: {},
+    },
     lastUpdated: new Date().toISOString(),
   };
 }
 
-/**
- * Validates and normalises a raw object parsed from localStorage.
- * Fills in any missing fields so callers never have to guard against them.
- * @param {any} raw
- * @returns {object} normalised progress object
- */
+// ── Normalise raw parsed object ───────────────────────────────────────────────
 function normalise(raw) {
-  if (!raw || typeof raw !== 'object') return defaultProgress();
+  if (!raw || typeof raw !== 'object') return defaultState();
 
-  const totalPoints = typeof raw.totalPoints === 'number' && raw.totalPoints >= 0
-    ? Math.round(raw.totalPoints)
-    : 0;
+  const totalXp = typeof raw.totalXp === 'number' && raw.totalXp >= 0
+    ? Math.round(raw.totalXp) : 0;
 
-  const catRaw = raw.categoryPoints && typeof raw.categoryPoints === 'object'
-    ? raw.categoryPoints
-    : {};
-  const categoryPoints = {};
-  for (const cat of VALID_CATEGORIES) {
-    categoryPoints[cat] = typeof catRaw[cat] === 'number' && catRaw[cat] >= 0
-      ? Math.round(catRaw[cat])
-      : 0;
+  const catRaw = raw.categoryXp && typeof raw.categoryXp === 'object' ? raw.categoryXp : {};
+  const categoryXp = {
+    game:  typeof catRaw.game  === 'number' ? Math.round(catRaw.game)  : 0,
+    quiz:  typeof catRaw.quiz  === 'number' ? Math.round(catRaw.quiz)  : 0,
+    story: typeof catRaw.story === 'number' ? Math.round(catRaw.story) : 0,
+  };
+
+  const xpAwardedToday = raw.xpAwardedToday && typeof raw.xpAwardedToday === 'object'
+    ? raw.xpAwardedToday : {};
+
+  const rawCoins = raw.coins && typeof raw.coins === 'object' ? raw.coins : {};
+  const coins = {
+    pending:  typeof rawCoins.pending  === 'number' ? Math.round(rawCoins.pending)  : 0,
+    approved: typeof rawCoins.approved === 'number' ? Math.round(rawCoins.approved) : 0,
+    awardedToday: rawCoins.awardedToday && typeof rawCoins.awardedToday === 'object'
+      ? rawCoins.awardedToday : {},
+  };
+
+  return {
+    totalXp,
+    categoryXp,
+    xpAwardedToday,
+    coins,
+    lastUpdated: typeof raw.lastUpdated === 'string' ? raw.lastUpdated : new Date().toISOString(),
+  };
+}
+
+// ── Read / write ──────────────────────────────────────────────────────────────
+function read(uid) {
+  try {
+    const raw = localStorage.getItem(storageKey(uid));
+    if (!raw) return defaultState();
+    return normalise(JSON.parse(raw));
+  } catch {
+    return defaultState();
   }
+}
 
-  const lastUpdated = typeof raw.lastUpdated === 'string'
-    ? raw.lastUpdated
-    : new Date().toISOString();
-
-  return { totalPoints, categoryPoints, lastUpdated };
+function write(uid, state) {
+  try {
+    localStorage.setItem(storageKey(uid), JSON.stringify({
+      ...state,
+      lastUpdated: new Date().toISOString(),
+    }));
+  } catch {
+    // localStorage write failure (private mode quota) is non-fatal
+  }
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
 /**
- * Reads and returns the current progress from localStorage.
+ * Returns the current progress object for the given uid.
  * Always returns a fully-normalised object — never throws.
- * @returns {{ totalPoints: number, categoryPoints: object, lastUpdated: string }}
  */
-export function getProgress() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return defaultProgress();
-    return normalise(JSON.parse(raw));
-  } catch {
-    // localStorage unavailable or JSON corrupt — return safe default
-    return defaultProgress();
-  }
+export function getProgress(uid) {
+  return read(uid);
 }
 
 /**
- * Adds points to the total and to the specified category, persists to localStorage,
- * and returns the updated progress object.
- *
- * @param {number} points     — positive integer; clamped to [1, 500] per call
- * @param {string} category   — one of: 'game' | 'quiz' | 'story' | 'activity'
- * @returns {{ totalPoints: number, categoryPoints: object, lastUpdated: string }}
+ * Returns the total pending coins for the given uid.
  */
-export function addProgress(points, category) {
-  const safePoints = Math.max(1, Math.min(500, Math.round(Number(points) || 0)));
-  const safeCategory = VALID_CATEGORIES.includes(category) ? category : 'game';
+export function getPendingCoins(uid) {
+  return read(uid).coins.pending;
+}
 
-  const current = getProgress();
+/**
+ * Returns the combined total (pending + approved) coins.
+ */
+export function getTotalCoins(uid) {
+  const { coins } = read(uid);
+  return coins.pending + coins.approved;
+}
+
+/**
+ * Awards XP for completing an item (game, quiz, or story).
+ * Idempotent: calling again with the same uid+itemId on the same local date
+ * returns the unchanged state without adding XP again.
+ *
+ * @param {string} uid        Firebase uid (or 'guest')
+ * @param {string} itemId     Stable id for the game/quiz/story item
+ * @param {string} category   'game' | 'quiz' | 'story'
+ * @param {number} points     XP to award (clamped 1–500)
+ * @returns {{ awarded: boolean, state: object }}
+ *   awarded — true if XP was actually added this call, false if already given today
+ */
+export function addXp(uid, itemId, category, points) {
+  const today = todayLocalISO();
+  const state = read(uid);
+
+  // Check if already awarded for this item today
+  const todayMap = state.xpAwardedToday[today] || {};
+  if (todayMap[itemId]) {
+    return { awarded: false, state };
+  }
+
+  const safePoints   = Math.max(1, Math.min(500, Math.round(Number(points) || 1)));
+  const safeCategory = ['game', 'quiz', 'story'].includes(category) ? category : 'game';
+
   const updated = {
-    totalPoints: current.totalPoints + safePoints,
-    categoryPoints: {
-      ...current.categoryPoints,
-      [safeCategory]: (current.categoryPoints[safeCategory] || 0) + safePoints,
+    ...state,
+    totalXp: state.totalXp + safePoints,
+    categoryXp: {
+      ...state.categoryXp,
+      [safeCategory]: (state.categoryXp[safeCategory] || 0) + safePoints,
     },
-    lastUpdated: new Date().toISOString(),
+    xpAwardedToday: {
+      ...state.xpAwardedToday,
+      [today]: { ...todayMap, [itemId]: true },
+    },
   };
 
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
-  } catch {
-    // localStorage write failure (e.g. private mode quota) is non-fatal
-  }
-
-  return updated;
+  write(uid, updated);
+  return { awarded: true, state: updated };
 }
 
 /**
- * Resets all progress to zero and clears localStorage.
- * Exported for future "reset" UI if approved.
+ * Awards 5 pending coins for completing a daily activity.
+ * Idempotent: calling again with the same uid+activityId on the same local date
+ * returns the unchanged state without adding coins again.
+ *
+ * Coins are stored as "pending" — they remain pending until a parent approves
+ * them (parent approval feature is future work; this lays the data foundation).
+ *
+ * @param {string} uid         Firebase uid (or 'guest')
+ * @param {string} activityId  Stable id from kidsActivities.js
+ * @returns {{ awarded: boolean, state: object }}
  */
-export function resetProgress() {
+export function addCoin(uid, activityId) {
+  const today = todayLocalISO();
+  const state = read(uid);
+
+  const todayMap = state.coins.awardedToday[today] || {};
+  if (todayMap[activityId]) {
+    return { awarded: false, state };
+  }
+
+  const updated = {
+    ...state,
+    coins: {
+      ...state.coins,
+      pending: state.coins.pending + 5,
+      awardedToday: {
+        ...state.coins.awardedToday,
+        [today]: { ...todayMap, [activityId]: true },
+      },
+    },
+  };
+
+  write(uid, updated);
+  return { awarded: true, state: updated };
+}
+
+/**
+ * Moves all pending coins into approved.
+ * Called by the parent area after the parent approves today's activities.
+ * @param {string} uid
+ * @returns {{ approved: number, state: object }}
+ */
+export function approvePendingCoins(uid) {
+  const state = read(uid);
+  if (state.coins.pending === 0) return { approved: 0, state };
+
+  const approved = state.coins.pending;
+  const updated  = {
+    ...state,
+    coins: {
+      ...state.coins,
+      pending:  0,
+      approved: state.coins.approved + approved,
+    },
+  };
+  write(uid, updated);
+  return { approved, state: updated };
+}
+
+/**
+ * Discards all pending coins (parent rejects them).
+ * @param {string} uid
+ * @returns {{ rejected: number, state: object }}
+ */
+export function rejectPendingCoins(uid) {
+  const state = read(uid);
+  if (state.coins.pending === 0) return { rejected: 0, state };
+
+  const rejected = state.coins.pending;
+  const updated  = {
+    ...state,
+    coins: { ...state.coins, pending: 0 },
+  };
+  write(uid, updated);
+  return { rejected, state: updated };
+}
+
+/**
+ * Resets all progress to zero and removes the localStorage entry.
+ * Exported for future "reset" UI.
+ */
+export function resetProgress(uid) {
   try {
-    localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(storageKey(uid));
   } catch {
     // silent
   }
-  return defaultProgress();
+  return defaultState();
+}
+
+// ── Legacy compatibility shims ────────────────────────────────────────────────
+// The old API (addProgress, getBadgeForPoints, getProgressFraction, BADGE_LEVELS
+// with emoji) is replaced. Components have been updated to use the new API.
+// These shims exist only as a safety net during the transition and should be
+// removed once all callers are confirmed updated.
+
+/** @deprecated Use addXp(uid, itemId, category, points) */
+export function addProgress(points, category) {
+  return addXp('guest', `legacy_${category}_${Date.now()}`, category, points);
+}
+
+/** @deprecated Use getBadgeForXp(totalXp) */
+export function getBadgeForPoints(totalPoints) {
+  return getBadgeForXp(totalPoints);
+}
+
+/** @deprecated Use getXpFraction(totalXp) */
+export function getProgressFraction(totalXp) {
+  return getXpFraction(totalXp);
 }
