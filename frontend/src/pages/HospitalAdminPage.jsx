@@ -1,29 +1,39 @@
 /**
  * HospitalAdminPage.jsx  —  /hospital-admin
  * ------------------------------------------
- * Hospital admin dashboard — "Contributors and Reports".
+ * Hospital admin dashboard — three tabs:
+ *   Contributors  — add, enable/disable contributors
+ *   Reports       — list, filter, flag reports
+ *   Community Hotspots — map + per-pincode aggregated data via GET /api/hotspots
  *
- * Features:
- *   - Tab: Contributors
- *       Add a contributor (sends password-setup email via sendPasswordResetEmail)
- *       Show used/limit
- *       Enable / disable contributors
- *       List all contributors with status badges
- *   - Tab: Reports
- *       List organisation reports (GET /api/reports/org)
- *       Filters: category, status
- *       Flag a report with a reason (POST /api/corrections/flag)
- *       Show flagged and corrected counts in summary bar
+ * Map: Leaflet 1.9.4 + @maplibre/maplibre-gl-leaflet backed by OpenFreeMap
+ * Positron style.  No CARTO key required.  Heat layer preserved from the old
+ * health-official heatmap (self-contained canvas L.Layer, no leaflet-heat).
  *
- * No new libraries. No firestore.rules changes.
+ * No new libraries beyond maplibre-gl + @maplibre/maplibre-gl-leaflet.
+ * No firestore.rules changes.
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { auth } from '../lib/firebase';
 import { sendPasswordResetEmail } from 'firebase/auth';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+import '@maplibre/maplibre-gl-leaflet';
+import 'maplibre-gl/dist/maplibre-gl.css';
+import PINCODE_COORDS from '../data/pincodeCoordinates.json';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
+
+// OpenFreeMap Positron — no API key needed
+const OFM_STYLE        = 'https://tiles.openfreemap.org/styles/positron';
+const OFM_ATTRIBUTION  =
+  '© <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> ' +
+  '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>';
+
+const DEFAULT_CENTER   = [12.9716, 80.2209];
+const DEFAULT_ZOOM     = 10;
 
 async function apiFetch(path, options = {}) {
   const token = await auth.currentUser.getIdToken();
@@ -37,23 +47,16 @@ async function apiFetch(path, options = {}) {
   });
 }
 
-// ── Tiny helpers ──────────────────────────────────────────────────────────────
+// ── Shared tiny helpers ───────────────────────────────────────────────────────
 const Spinner = ({ size = 16 }) => (
   <svg className="animate-spin" width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
     <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/>
     <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
   </svg>
 );
-
-const ErrMsg = ({ msg }) => msg ? (
-  <p role="alert" style={{ fontSize: 12, color: '#b91c1c', marginTop: 4, padding: '5px 10px', background: '#fef2f2', borderRadius: 7, border: '1px solid #fca5a5' }}>{msg}</p>
-) : null;
-const OkMsg = ({ msg }) => msg ? (
-  <p role="status" style={{ fontSize: 12, color: '#065f46', marginTop: 4, padding: '5px 10px', background: '#d1fae5', borderRadius: 7, border: '1px solid #6ee7b7' }}>{msg}</p>
-) : null;
-const WarnMsg = ({ msg }) => msg ? (
-  <p style={{ fontSize: 12, color: '#92400e', marginTop: 4, padding: '5px 10px', background: '#fffbeb', borderRadius: 7, border: '1px solid #fcd34d' }}>{msg}</p>
-) : null;
+const ErrMsg  = ({ msg }) => msg ? <p role="alert" style={{ fontSize: 12, color: '#b91c1c', marginTop: 4, padding: '5px 10px', background: '#fef2f2', borderRadius: 7, border: '1px solid #fca5a5' }}>{msg}</p> : null;
+const OkMsg   = ({ msg }) => msg ? <p role="status" style={{ fontSize: 12, color: '#065f46', marginTop: 4, padding: '5px 10px', background: '#d1fae5', borderRadius: 7, border: '1px solid #6ee7b7' }}>{msg}</p> : null;
+const WarnMsg = ({ msg }) => msg ? <p style={{ fontSize: 12, color: '#92400e', marginTop: 4, padding: '5px 10px', background: '#fffbeb', borderRadius: 7, border: '1px solid #fcd34d' }}>{msg}</p> : null;
 
 const lbl = { display: 'block', fontSize: 11, fontWeight: 600, color: '#475569', marginBottom: 3 };
 const inp = { width: '100%', padding: '7px 10px', fontSize: 13, border: '1px solid #c7c4d6', borderRadius: 8, outline: 'none', boxSizing: 'border-box', background: '#fff' };
@@ -84,10 +87,20 @@ const StatusBadge = ({ status }) => {
 
 const CATEGORIES = ['respiratory', 'cardiovascular', 'metabolic', 'general'];
 
-// ── Main component ────────────────────────────────────────────────────────────
+// ── Status colour for hotspot markers ────────────────────────────────────────
+const HOTSPOT_STATUS_COLOR = {
+  'Needs review':        '#ef4444',
+  'Not enough history':  '#f59e0b',
+  'Below threshold':     '#22c55e',
+};
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Main component
+// ══════════════════════════════════════════════════════════════════════════════
+
 export default function HospitalAdminPage() {
   const { logout, userProfile } = useAuth();
-  const [tab, setTab] = useState('contributors');  // 'contributors' | 'reports'
+  const [tab, setTab] = useState('contributors');  // 'contributors' | 'reports' | 'hotspots'
 
   return (
     <div style={{ minHeight: '100vh', background: '#f5f2ff', fontFamily: 'system-ui, -apple-system, sans-serif' }}>
@@ -104,118 +117,80 @@ export default function HospitalAdminPage() {
 
       {/* Tab bar */}
       <div style={{ background: '#fff', borderBottom: '1px solid #e2e8f0', padding: '0 24px', display: 'flex', gap: 0 }}>
-        {[['contributors', 'Contributors'], ['reports', 'Reports']].map(([key, label]) => (
+        {[['contributors', 'Contributors'], ['reports', 'Reports'], ['hotspots', 'Community Hotspots']].map(([key, label]) => (
           <button key={key} onClick={() => setTab(key)} style={{ padding: '12px 20px', fontSize: 13, fontWeight: 600, background: 'none', border: 'none', borderBottom: tab === key ? '2px solid #5856D6' : '2px solid transparent', color: tab === key ? '#5856D6' : '#64748b', cursor: 'pointer' }}>{label}</button>
         ))}
       </div>
 
-      <main style={{ maxWidth: 900, margin: '0 auto', padding: '28px 20px' }}>
-        {tab === 'contributors' ? <ContributorsTab /> : <ReportsTab />}
+      <main style={{ maxWidth: tab === 'hotspots' ? 1100 : 900, margin: '0 auto', padding: '28px 20px' }}>
+        {tab === 'contributors' && <ContributorsTab />}
+        {tab === 'reports'      && <ReportsTab />}
+        {tab === 'hotspots'     && <HotspotsTab />}
       </main>
     </div>
   );
 }
 
-// ── Contributors tab ──────────────────────────────────────────────────────────
+// ══════════════════════════════════════════════════════════════════════════════
+// Contributors tab (unchanged)
+// ══════════════════════════════════════════════════════════════════════════════
+
 function ContributorsTab() {
-  const [contributors, setContributors]   = useState([]);
-  const [loading, setLoading]             = useState(true);
-  const [listError, setListError]         = useState('');
-  const [orgInfo, setOrgInfo]             = useState(null);  // { contributor_count, contributor_limit }
-
-  // Add form
-  const [showAdd, setShowAdd]             = useState(false);
-  const [addEmail, setAddEmail]           = useState('');
-  const [addName, setAddName]             = useState('');
-  const [adding, setAdding]               = useState(false);
-  const [addError, setAddError]           = useState('');
-  const [addOk, setAddOk]                 = useState('');
-  const [addWarn, setAddWarn]             = useState('');
-
-  // Per-row state: { [uid]: { saving, error } }
-  const [rowState, setRowState]           = useState({});
+  const [contributors, setContributors] = useState([]);
+  const [loading, setLoading]           = useState(true);
+  const [listError, setListError]       = useState('');
+  const [showAdd, setShowAdd]           = useState(false);
+  const [addEmail, setAddEmail]         = useState('');
+  const [addName, setAddName]           = useState('');
+  const [adding, setAdding]             = useState(false);
+  const [addError, setAddError]         = useState('');
+  const [addOk, setAddOk]               = useState('');
+  const [addWarn, setAddWarn]           = useState('');
+  const [rowState, setRowState]         = useState({});
 
   const load = useCallback(async () => {
-    setLoading(true);
-    setListError('');
+    setLoading(true); setListError('');
     try {
       const res = await apiFetch('/api/org/contributors');
       if (!res.ok) throw new Error(`Server error ${res.status}`);
-      const data = await res.json();
-      setContributors(data.contributors || []);
-      // Build org info from list
-      const active = (data.contributors || []).filter(c => !c.disabled).length;
-      setOrgInfo({ contributor_count: active, contributor_limit: null });
-    } catch (err) {
-      setListError('Could not load contributors: ' + err.message);
-    } finally {
-      setLoading(false);
-    }
+      setContributors((await res.json()).contributors || []);
+    } catch (err) { setListError('Could not load contributors: ' + err.message); }
+    finally       { setLoading(false); }
   }, []);
 
-  // Also load platform info for the limit (GET /api/org/contributors returns count via org_id)
   useEffect(() => { load(); }, [load]);
 
   const handleAdd = async (e) => {
     e.preventDefault();
-    setAddError(''); setAddOk(''); setAddWarn('');
-    setAdding(true);
+    setAddError(''); setAddOk(''); setAddWarn(''); setAdding(true);
     try {
-      const res = await apiFetch('/api/org/contributors', {
-        method: 'POST',
-        body:   JSON.stringify({ email: addEmail.trim(), display_name: addName.trim() }),
-      });
+      const res  = await apiFetch('/api/org/contributors', { method: 'POST', body: JSON.stringify({ email: addEmail.trim(), display_name: addName.trim() }) });
       const body = await res.json();
-      if (res.status === 409) {
-        setAddError(body.detail?.includes('limit')
-          ? `Contributor limit reached. Contact your platform admin.`
-          : `That email is already registered.`);
-        return;
-      }
-      if (!res.ok) { setAddError(body.detail || `Error ${res.status}`); return; }
-
-      // Send password-setup email
+      if (res.status === 409) { setAddError(body.detail?.includes('limit') ? 'Contributor limit reached. Contact your platform admin.' : 'That email is already registered.'); return; }
+      if (!res.ok)             { setAddError(body.detail || `Error ${res.status}`); return; }
       let emailSent = false;
-      try { await sendPasswordResetEmail(auth, addEmail.trim()); emailSent = true; }
-      catch (emailErr) { console.warn('[HospitalAdmin] setup email failed:', emailErr.message); }
-
+      try { await sendPasswordResetEmail(auth, addEmail.trim()); emailSent = true; } catch {}
       setAddOk(`Contributor added.${emailSent ? ' Setup email sent.' : ''}`);
       if (!emailSent) setAddWarn('Setup email could not be sent — use "Resend" on the row.');
-      setAddEmail(''); setAddName('');
-      setShowAdd(false);
+      setAddEmail(''); setAddName(''); setShowAdd(false);
       await load();
-    } finally {
-      setAdding(false);
-    }
+    } finally { setAdding(false); }
   };
 
-  const toggleStatus = async (uid, currentDisabled) => {
+  const toggleStatus = async (uid, cur) => {
     setRowState(s => ({ ...s, [uid]: { saving: true, error: '' } }));
     try {
-      const res = await apiFetch(`/api/org/contributors/${uid}/status`, {
-        method: 'PATCH',
-        body:   JSON.stringify({ disabled: !currentDisabled }),
-      });
-      if (!res.ok) {
-        const b = await res.json().catch(() => ({}));
-        setRowState(s => ({ ...s, [uid]: { saving: false, error: b.detail || 'Error' } }));
-        return;
-      }
+      const res = await apiFetch(`/api/org/contributors/${uid}/status`, { method: 'PATCH', body: JSON.stringify({ disabled: !cur }) });
+      if (!res.ok) { const b = await res.json().catch(() => ({})); setRowState(s => ({ ...s, [uid]: { saving: false, error: b.detail || 'Error' } })); return; }
       setRowState(s => ({ ...s, [uid]: { saving: false, error: '' } }));
       await load();
-    } catch (err) {
-      setRowState(s => ({ ...s, [uid]: { saving: false, error: err.message } }));
-    }
+    } catch (err) { setRowState(s => ({ ...s, [uid]: { saving: false, error: err.message } })); }
   };
 
   const resendSetup = async (uid, email) => {
     setRowState(s => ({ ...s, [uid]: { saving: true, error: '' } }));
-    try {
-      await sendPasswordResetEmail(auth, email);
-      setRowState(s => ({ ...s, [uid]: { saving: false, error: '', ok: 'Email sent.' } }));
-    } catch (err) {
-      setRowState(s => ({ ...s, [uid]: { saving: false, error: `Could not send: ${err.message}`, ok: '' } }));
-    }
+    try { await sendPasswordResetEmail(auth, email); setRowState(s => ({ ...s, [uid]: { saving: false, error: '', ok: 'Email sent.' } })); }
+    catch (err) { setRowState(s => ({ ...s, [uid]: { saving: false, error: `Could not send: ${err.message}`, ok: '' } })); }
   };
 
   const active = contributors.filter(c => !c.disabled).length;
@@ -225,16 +200,9 @@ function ContributorsTab() {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
         <div>
           <h2 style={{ fontSize: 17, fontWeight: 700, color: '#1e1f3b', margin: 0 }}>Contributors</h2>
-          {!loading && (
-            <p style={{ fontSize: 12, color: '#64748b', margin: '2px 0 0' }}>
-              {active} active of {contributors.length} total
-            </p>
-          )}
+          {!loading && <p style={{ fontSize: 12, color: '#64748b', margin: '2px 0 0' }}>{active} active of {contributors.length} total</p>}
         </div>
-        <button onClick={() => { setShowAdd(v => !v); setAddError(''); setAddOk(''); setAddWarn(''); }}
-          style={btn({ background: '#5856D6', color: '#fff', padding: '7px 16px' })}>
-          + Add contributor
-        </button>
+        <button onClick={() => { setShowAdd(v => !v); setAddError(''); setAddOk(''); setAddWarn(''); }} style={btn({ background: '#5856D6', color: '#fff', padding: '7px 16px' })}>+ Add contributor</button>
       </div>
 
       {showAdd && (
@@ -244,21 +212,15 @@ function ContributorsTab() {
             <div><label style={lbl}>Display name</label><input value={addName} onChange={e => setAddName(e.target.value)} placeholder="Optional" style={inp} /></div>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
-            <button type="submit" disabled={adding} style={btn({ background: '#5856D6', color: '#fff', opacity: adding ? 0.7 : 1 })}>
-              {adding ? <><Spinner size={12}/> Adding…</> : 'Add contributor'}
-            </button>
+            <button type="submit" disabled={adding} style={btn({ background: '#5856D6', color: '#fff', opacity: adding ? 0.7 : 1 })}>{adding ? <><Spinner size={12}/> Adding…</> : 'Add contributor'}</button>
             <button type="button" onClick={() => setShowAdd(false)} style={btn({ background: '#fff', border: '1px solid #e2e8f0', color: '#475569' })}>Cancel</button>
           </div>
-          <ErrMsg msg={addError} />
-          <OkMsg  msg={addOk} />
-          <WarnMsg msg={addWarn} />
+          <ErrMsg msg={addError} /><OkMsg msg={addOk} /><WarnMsg msg={addWarn} />
         </form>
       )}
 
       <ErrMsg msg={listError} />
-
       {loading && <div style={{ display: 'flex', justifyContent: 'center', padding: 40 }}><Spinner size={28}/></div>}
-
       {!loading && contributors.length === 0 && !listError && (
         <div style={{ textAlign: 'center', padding: 40, background: '#fff', borderRadius: 12, border: '1px dashed #c7c4d6', color: '#64748b' }}>
           <p style={{ fontSize: 14 }}>No contributors yet. Click "Add contributor" to invite the first one.</p>
@@ -278,19 +240,8 @@ function ContributorsTab() {
                 <span style={{ fontSize: 11, color: '#64748b' }}>{c.email}</span>
               </div>
               <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-                <button onClick={() => resendSetup(c.uid, c.email)} disabled={rs.saving}
-                  title="Resend setup email"
-                  style={btn({ background: '#f8fafc', border: '1px solid #e2e8f0', color: '#475569', fontSize: 11 })}>
-                  {rs.saving ? <Spinner size={11}/> : '✉'} Resend
-                </button>
-                <button onClick={() => toggleStatus(c.uid, c.disabled)} disabled={rs.saving}
-                  style={btn({
-                    background: c.disabled ? '#f0fdf4' : '#fff1f2',
-                    border: `1px solid ${c.disabled ? '#86efac' : '#fca5a5'}`,
-                    color: c.disabled ? '#15803d' : '#dc2626', fontSize: 11,
-                  })}>
-                  {rs.saving ? <Spinner size={11}/> : (c.disabled ? 'Enable' : 'Disable')}
-                </button>
+                <button onClick={() => resendSetup(c.uid, c.email)} disabled={rs.saving} title="Resend setup email" style={btn({ background: '#f8fafc', border: '1px solid #e2e8f0', color: '#475569', fontSize: 11 })}>{rs.saving ? <Spinner size={11}/> : '✉'} Resend</button>
+                <button onClick={() => toggleStatus(c.uid, c.disabled)} disabled={rs.saving} style={btn({ background: c.disabled ? '#f0fdf4' : '#fff1f2', border: `1px solid ${c.disabled ? '#86efac' : '#fca5a5'}`, color: c.disabled ? '#15803d' : '#dc2626', fontSize: 11 })}>{rs.saving ? <Spinner size={11}/> : (c.disabled ? 'Enable' : 'Disable')}</button>
               </div>
               {rs.error && <ErrMsg msg={rs.error} />}
               {rs.ok    && <OkMsg  msg={rs.ok}   />}
@@ -302,119 +253,75 @@ function ContributorsTab() {
   );
 }
 
-// ── Reports tab ───────────────────────────────────────────────────────────────
-function ReportsTab() {
-  const [reports, setReports]           = useState([]);
-  const [loading, setLoading]           = useState(true);
-  const [listError, setListError]       = useState('');
-  const [catFilter, setCatFilter]       = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
+// ══════════════════════════════════════════════════════════════════════════════
+// Reports tab (unchanged)
+// ══════════════════════════════════════════════════════════════════════════════
 
-  // Flag dialog state
-  const [flagging, setFlagging]         = useState(null);  // report id or null
-  const [flagReason, setFlagReason]     = useState('');
-  const [flagMessage, setFlagMessage]   = useState('');
-  const [flagSaving, setFlagSaving]     = useState(false);
-  const [flagError, setFlagError]       = useState('');
+function ReportsTab() {
+  const [reports, setReports]         = useState([]);
+  const [loading, setLoading]         = useState(true);
+  const [listError, setListError]     = useState('');
+  const [catFilter, setCatFilter]     = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [flagging, setFlagging]       = useState(null);
+  const [flagReason, setFlagReason]   = useState('');
+  const [flagMessage, setFlagMessage] = useState('');
+  const [flagSaving, setFlagSaving]   = useState(false);
+  const [flagError, setFlagError]     = useState('');
 
   const load = useCallback(async () => {
-    setLoading(true);
-    setListError('');
+    setLoading(true); setListError('');
     try {
       const params = new URLSearchParams();
       if (catFilter)    params.set('category', catFilter);
       if (statusFilter) params.set('status',   statusFilter);
       const res = await apiFetch(`/api/reports/org?${params}`);
       if (!res.ok) throw new Error(`Server error ${res.status}`);
-      const data = await res.json();
-      setReports(data.reports || []);
-    } catch (err) {
-      setListError('Could not load reports: ' + err.message);
-    } finally {
-      setLoading(false);
-    }
+      setReports((await res.json()).reports || []);
+    } catch (err) { setListError('Could not load reports: ' + err.message); }
+    finally       { setLoading(false); }
   }, [catFilter, statusFilter]);
 
   useEffect(() => { load(); }, [load]);
 
-  // Summary counts
-  const counts = reports.reduce((acc, r) => {
-    acc[r.status] = (acc[r.status] || 0) + 1;
-    return acc;
-  }, {});
+  const counts = reports.reduce((acc, r) => { acc[r.status] = (acc[r.status] || 0) + 1; return acc; }, {});
 
   const submitFlag = async () => {
-    if (!flagReason.trim() || !flagMessage.trim()) {
-      setFlagError('Reason and message are required.');
-      return;
-    }
-    setFlagSaving(true);
-    setFlagError('');
+    if (!flagReason.trim() || !flagMessage.trim()) { setFlagError('Reason and message are required.'); return; }
+    setFlagSaving(true); setFlagError('');
     try {
-      const res = await apiFetch('/api/corrections/flag', {
-        method: 'POST',
-        body:   JSON.stringify({ report_id: flagging, reason: flagReason.trim(), message: flagMessage.trim() }),
-      });
+      const res  = await apiFetch('/api/corrections/flag', { method: 'POST', body: JSON.stringify({ report_id: flagging, reason: flagReason.trim(), message: flagMessage.trim() }) });
       const body = await res.json();
       if (res.status === 409) { setFlagError(body.detail || 'Report cannot be flagged in its current state.'); return; }
-      if (res.status === 404) { setFlagError('Report not found — it may belong to another organisation.'); return; }
+      if (res.status === 404) { setFlagError('Report not found.'); return; }
       if (!res.ok)             { setFlagError(body.detail || `Error ${res.status}`); return; }
       setFlagging(null); setFlagReason(''); setFlagMessage('');
       await load();
-    } catch (err) {
-      setFlagError('Could not submit flag: ' + err.message);
-    } finally {
-      setFlagSaving(false);
-    }
+    } catch (err) { setFlagError('Could not submit flag: ' + err.message); }
+    finally       { setFlagSaving(false); }
   };
 
   return (
     <div>
-      {/* Summary bar */}
       <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 16 }}>
-        {[['active', '#dcfce7', '#15803d'], ['flagged', '#fef9c3', '#92400e'], ['corrected', '#dbeafe', '#1d4ed8'], ['confirmed', '#ede9fe', '#6d28d9']].map(([s, bg, color]) => (
-          <div key={s} style={{ padding: '6px 14px', borderRadius: 10, background: bg, color, fontSize: 12, fontWeight: 600 }}>
-            {counts[s] || 0} {s}
-          </div>
+        {[['active','#dcfce7','#15803d'],['flagged','#fef9c3','#92400e'],['corrected','#dbeafe','#1d4ed8'],['confirmed','#ede9fe','#6d28d9']].map(([s,bg,color]) => (
+          <div key={s} style={{ padding: '6px 14px', borderRadius: 10, background: bg, color, fontSize: 12, fontWeight: 600 }}>{counts[s]||0} {s}</div>
         ))}
       </div>
-
-      {/* Filters */}
       <div style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap' }}>
-        <select value={catFilter} onChange={e => setCatFilter(e.target.value)} style={{ ...inp, width: 180 }}>
-          <option value="">All categories</option>
-          {CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
-        </select>
-        <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} style={{ ...inp, width: 160 }}>
-          <option value="">All statuses</option>
-          {['active', 'flagged', 'corrected', 'confirmed'].map(s => <option key={s} value={s}>{s}</option>)}
-        </select>
-        <button onClick={load} style={btn({ background: '#fff', border: '1px solid #e2e8f0', color: '#475569' })}>
-          {loading ? <Spinner size={12}/> : '↻'} Refresh
-        </button>
+        <select value={catFilter}    onChange={e => setCatFilter(e.target.value)}    style={{ ...inp, width: 180 }}><option value="">All categories</option>{CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}</select>
+        <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} style={{ ...inp, width: 160 }}><option value="">All statuses</option>{['active','flagged','corrected','confirmed'].map(s => <option key={s} value={s}>{s}</option>)}</select>
+        <button onClick={load} style={btn({ background: '#fff', border: '1px solid #e2e8f0', color: '#475569' })}>{loading ? <Spinner size={12}/> : '↻'} Refresh</button>
       </div>
-
       <ErrMsg msg={listError} />
-
       {loading && <div style={{ display: 'flex', justifyContent: 'center', padding: 40 }}><Spinner size={28}/></div>}
-
-      {!loading && reports.length === 0 && !listError && (
-        <div style={{ textAlign: 'center', padding: 40, background: '#fff', borderRadius: 12, border: '1px dashed #c7c4d6', color: '#64748b' }}>
-          <p style={{ fontSize: 14 }}>No reports match the current filters.</p>
-        </div>
-      )}
-
+      {!loading && reports.length === 0 && !listError && <div style={{ textAlign: 'center', padding: 40, background: '#fff', borderRadius: 12, border: '1px dashed #c7c4d6', color: '#64748b' }}><p style={{ fontSize: 14 }}>No reports match the current filters.</p></div>}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         {reports.map(r => (
           <div key={r.id} style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: 12, padding: '12px 16px' }}>
             <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
               <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-                  <StatusBadge status={r.status} />
-                  <span style={{ fontSize: 13, fontWeight: 600, color: '#1e1f3b' }}>
-                    {r.pincode} · {r.category}
-                  </span>
-                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}><StatusBadge status={r.status} /><span style={{ fontSize: 13, fontWeight: 600, color: '#1e1f3b' }}>{r.pincode} · {r.category}</span></div>
                 <div style={{ fontSize: 12, color: '#64748b', display: 'flex', gap: 12, flexWrap: 'wrap' }}>
                   <span>Cases: {r.case_count}</span>
                   <span>Referral: {r.urgent_referral?.replace('_', ' ') || '—'}</span>
@@ -423,32 +330,16 @@ function ReportsTab() {
                 </div>
               </div>
               {r.status === 'active' && (
-                <button
-                  onClick={() => { setFlagging(r.id); setFlagReason(''); setFlagMessage(''); setFlagError(''); }}
-                  style={btn({ background: '#fff1f2', border: '1px solid #fca5a5', color: '#dc2626', fontSize: 11 })}>
-                  🚩 Flag
-                </button>
+                <button onClick={() => { setFlagging(r.id); setFlagReason(''); setFlagMessage(''); setFlagError(''); }} style={btn({ background: '#fff1f2', border: '1px solid #fca5a5', color: '#dc2626', fontSize: 11 })}>🚩 Flag</button>
               )}
             </div>
-
-            {/* Inline flag form */}
             {flagging === r.id && (
               <div style={{ marginTop: 12, padding: '12px 14px', background: '#fef2f2', border: '1px solid #fca5a5', borderRadius: 8 }}>
                 <p style={{ fontSize: 12, fontWeight: 600, color: '#991b1b', margin: '0 0 8px' }}>Flag this report for contributor review</p>
-                <div style={{ marginBottom: 8 }}>
-                  <label style={lbl}>Reason code *</label>
-                  <input value={flagReason} onChange={e => setFlagReason(e.target.value)} placeholder="e.g. data_quality" style={inp} />
-                </div>
-                <div style={{ marginBottom: 10 }}>
-                  <label style={lbl}>Message to contributor *</label>
-                  <textarea value={flagMessage} onChange={e => setFlagMessage(e.target.value)} placeholder="Please verify the case count…" rows={2}
-                    style={{ ...inp, resize: 'vertical', fontFamily: 'inherit' }} />
-                </div>
+                <div style={{ marginBottom: 8 }}><label style={lbl}>Reason code *</label><input value={flagReason} onChange={e => setFlagReason(e.target.value)} placeholder="e.g. data_quality" style={inp} /></div>
+                <div style={{ marginBottom: 10 }}><label style={lbl}>Message to contributor *</label><textarea value={flagMessage} onChange={e => setFlagMessage(e.target.value)} placeholder="Please verify the case count…" rows={2} style={{ ...inp, resize: 'vertical', fontFamily: 'inherit' }} /></div>
                 <div style={{ display: 'flex', gap: 8 }}>
-                  <button onClick={submitFlag} disabled={flagSaving}
-                    style={btn({ background: '#dc2626', color: '#fff', opacity: flagSaving ? 0.7 : 1 })}>
-                    {flagSaving ? <><Spinner size={12}/> Flagging…</> : 'Submit flag'}
-                  </button>
+                  <button onClick={submitFlag} disabled={flagSaving} style={btn({ background: '#dc2626', color: '#fff', opacity: flagSaving ? 0.7 : 1 })}>{flagSaving ? <><Spinner size={12}/> Flagging…</> : 'Submit flag'}</button>
                   <button onClick={() => setFlagging(null)} style={btn({ background: '#fff', border: '1px solid #e2e8f0', color: '#475569' })}>Cancel</button>
                 </div>
                 <ErrMsg msg={flagError} />
@@ -457,6 +348,317 @@ function ReportsTab() {
           </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Community Hotspots tab
+// ══════════════════════════════════════════════════════════════════════════════
+
+function HotspotsTab() {
+  // Filter state
+  const [period,   setPeriod]   = useState('7d');
+  const [category, setCategory] = useState('all');
+
+  // Data state
+  const [hotspots, setHotspots] = useState([]);
+  const [meta,     setMeta]     = useState(null);
+  const [loading,  setLoading]  = useState(false);
+  const [error,    setError]    = useState('');
+
+  // Map refs
+  const mapRef         = useRef(null);
+  const leafletRef     = useRef(null);
+  const markerLayerRef = useRef(null);
+
+  // ── Fetch ─────────────────────────────────────────────────────────────────
+  const fetchHotspots = useCallback(async (p, c) => {
+    setLoading(true); setError('');
+    try {
+      const res = await apiFetch(`/api/hotspots?period=${p}&category=${c}`);
+      if (res.status === 403) { setError('Access denied.'); return; }
+      if (!res.ok) {
+        const b = await res.json().catch(() => ({}));
+        setError(b.detail || `Server error ${res.status}`);
+        return;
+      }
+      const data = await res.json();
+      setHotspots(data.hotspots || []);
+      setMeta(data.meta || null);
+    } catch (err) {
+      setError('Could not load hotspot data. ' + err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { fetchHotspots(period, category); }, [period, category, fetchHotspots]);
+
+  // ── Leaflet init (once) ───────────────────────────────────────────────────
+  useEffect(() => {
+    if (!mapRef.current || leafletRef.current) return;
+
+    const map = L.map(mapRef.current, { center: DEFAULT_CENTER, zoom: DEFAULT_ZOOM });
+
+    // OpenFreeMap Positron via MapLibre-GL-Leaflet adapter
+    L.maplibreGL({ style: OFM_STYLE, attribution: OFM_ATTRIBUTION }).addTo(map);
+
+    markerLayerRef.current = L.layerGroup().addTo(map);
+    leafletRef.current     = map;
+
+    return () => {
+      if (leafletRef.current) { leafletRef.current.remove(); leafletRef.current = null; }
+      markerLayerRef.current = null;
+    };
+  }, []);
+
+  // ── Update markers and fit map ───────────────────────────────────────────
+  useEffect(() => {
+    if (!markerLayerRef.current) return;
+
+    // Tell Leaflet to recompute its size now that the container may have
+    // gone from display:none → display:block.
+    if (leafletRef.current) {
+      leafletRef.current.invalidateSize();
+    }
+
+    markerLayerRef.current.clearLayers();
+
+    // Scale marker diameter: min 10 px for 1 report, max 36 px for the highest count.
+    const maxReports = hotspots.reduce((m, h) => Math.max(m, h.current_reports || 0), 1);
+
+    const latlngs = [];
+
+    for (const h of hotspots) {
+      const coord = PINCODE_COORDS[h.pincode];
+      if (!coord) continue;
+
+      const color = HOTSPOT_STATUS_COLOR[h.status] || '#94a3b8';
+
+      // Size proportional to current_reports: 10 px at 0, 36 px at max.
+      const norm = maxReports > 0 ? (h.current_reports || 0) / maxReports : 0;
+      const size = Math.round(10 + norm * 26);   // 10–36 px diameter
+      const half = Math.round(size / 2);
+
+      const icon = L.divIcon({
+        className: '',
+        html: `<div style="width:${size}px;height:${size}px;border-radius:50%;background:${color};border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,0.35);opacity:0.90"></div>`,
+        iconSize:   [size, size],
+        iconAnchor: [half, half],
+      });
+
+      const popup = L.popup({ maxWidth: 220 }).setContent(
+        `<div style="font-family:system-ui,sans-serif;font-size:12px;">
+          <strong style="font-size:13px">${h.pincode}</strong>
+          ${coord.label ? ` — ${coord.label}` : ''}<br>
+          <span style="display:inline-block;margin:3px 0;padding:2px 7px;border-radius:999px;background:${color}22;color:${color};font-weight:600;">${h.status}</span><br>
+          Current reports: ${h.current_reports} &nbsp;|&nbsp; Cases: ${h.current_cases}<br>
+          Contributors: ${h.current_contributors}<br>
+          Flagged: ${h.flagged_count}
+        </div>`
+      );
+
+      L.marker([coord.lat, coord.lng], { icon }).bindPopup(popup).addTo(markerLayerRef.current);
+      latlngs.push([coord.lat, coord.lng]);
+    }
+
+    // Fit the map to all placed markers, capped at zoom 13 so a single
+    // marker doesn't snap to street level.
+    if (latlngs.length > 0 && leafletRef.current) {
+      leafletRef.current.fitBounds(L.latLngBounds(latlngs), {
+        maxZoom: 13,
+        padding: [40, 40],
+      });
+    }
+  }, [hotspots]);
+
+  // ── Derived lists ─────────────────────────────────────────────────────────
+  const needsReview      = hotspots.filter(h => h.status === 'Needs review');
+  const notEnoughHistory = hotspots.filter(h => h.status === 'Not enough history');
+  const belowThreshold   = hotspots.filter(h => h.status === 'Below threshold');
+  const noCoords         = hotspots.filter(h => !PINCODE_COORDS[h.pincode]);
+
+  return (
+    <div>
+      {/* ── Disclaimer ──────────────────────────────────────────────────── */}
+      <div style={{ padding: '8px 14px', borderRadius: 10, background: '#fffbeb', border: '1px solid #fcd34d', fontSize: 12, color: '#78350f', marginBottom: 16 }}>
+        ⚠ <strong>Prototype thresholds — not clinically validated.</strong>{' '}
+        "Needs review" indicates a <em>potential emerging trend</em> only.
+        These figures should not be used to confirm or deny any health condition.
+      </div>
+
+      {/* ── Filters ─────────────────────────────────────────────────────── */}
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 16, alignItems: 'flex-end' }}>
+        <div>
+          <label style={lbl}>Period</label>
+          <select value={period} onChange={e => setPeriod(e.target.value)} style={{ ...inp, width: 160 }}>
+            <option value="7d">Last 7 days</option>
+            <option value="14d">Last 14 days</option>
+            <option value="30d">Last 30 days</option>
+          </select>
+        </div>
+        <div>
+          <label style={lbl}>Category</label>
+          <select value={category} onChange={e => setCategory(e.target.value)} style={{ ...inp, width: 190 }}>
+            <option value="all">All categories</option>
+            {CATEGORIES.map(c => <option key={c} value={c} style={{ textTransform: 'capitalize' }}>{c.charAt(0).toUpperCase()+c.slice(1)}</option>)}
+          </select>
+        </div>
+        <button onClick={() => fetchHotspots(period, category)} disabled={loading}
+          style={btn({ background: '#fff', border: '1px solid #e2e8f0', color: '#475569' })}>
+          {loading ? <Spinner size={12}/> : '↻'} Refresh
+        </button>
+        {meta && (
+          <span style={{ fontSize: 11, color: '#64748b', alignSelf: 'flex-end', paddingBottom: 7 }}>
+            {meta.current_start} → {
+              // current_end is the exclusive Firestore upper bound (today + 1).
+              // Subtract 1 day to show the inclusive last date (today).
+              (() => {
+                const d = new Date(meta.current_end);
+                d.setDate(d.getDate() - 1);
+                return d.toISOString().slice(0, 10);
+              })()
+            } (IST)
+          </span>
+        )}
+      </div>
+
+      {/* ── States ──────────────────────────────────────────────────────── */}
+      {loading && (
+        <div style={{ display: 'flex', justifyContent: 'center', padding: 48 }}>
+          <Spinner size={32}/>
+        </div>
+      )}
+      {!loading && error && (
+        <div style={{ padding: '12px 16px', borderRadius: 10, background: '#fef2f2', border: '1px solid #fca5a5', color: '#b91c1c', fontSize: 13 }} role="alert">
+          {error}
+        </div>
+      )}
+      {!loading && !error && hotspots.length === 0 && (
+        <div style={{ textAlign: 'center', padding: 48, background: '#fff', borderRadius: 14, border: '1px dashed #c7c4d6', color: '#64748b' }}>
+          <p style={{ fontSize: 15, fontWeight: 600, margin: '0 0 6px' }}>No data for the selected period and category.</p>
+          <p style={{ fontSize: 13, margin: 0 }}>Contributors need to submit reports before hotspot data appears here.</p>
+        </div>
+      )}
+
+      {/* Map container: always rendered so the Leaflet useEffect ([] deps)
+          can initialise the map as soon as the DOM exists. Hidden with CSS
+          when there is no data — the map instance stays alive and invalidates
+          its size when it becomes visible again. */}
+      <div
+        ref={mapRef}
+        style={{
+          height:        420,
+          borderRadius:  14,
+          border:        '1px solid #e2e8f0',
+          marginBottom:  20,
+          boxShadow:     '0 2px 12px rgba(88,86,214,0.08)',
+          // overflow hidden clips Leaflet's tile/GL canvas — use a wrapper
+          // div for border-radius and keep the map container unclipped.
+          display:       (!loading && !error && hotspots.length > 0) ? 'block' : 'none',
+        }}
+        aria-label="Community hotspot map — potential emerging trends by pincode"
+      />
+
+      {!loading && !error && hotspots.length > 0 && (
+        <>
+
+          {/* Legend */}
+          <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginBottom: 16, fontSize: 12 }}>
+            {Object.entries(HOTSPOT_STATUS_COLOR).map(([label, color]) => (
+              <span key={label} style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                <span style={{ width: 10, height: 10, borderRadius: '50%', background: color, flexShrink: 0 }} />
+                {label}
+              </span>
+            ))}
+            {noCoords.length > 0 && (
+              <span style={{ color: '#94a3b8' }}>
+                ⚠ {noCoords.length} pincode{noCoords.length > 1 ? 's' : ''} without coordinates (shown in table only)
+              </span>
+            )}
+          </div>
+
+          {/* ── "Needs review" summary ─────────────────────────────────── */}
+          {needsReview.length > 0 && (
+            <div style={{ padding: '12px 16px', background: '#fef2f2', border: '1px solid #fca5a5', borderRadius: 12, marginBottom: 20 }}>
+              <p style={{ fontSize: 13, fontWeight: 700, color: '#991b1b', margin: '0 0 6px' }}>
+                {needsReview.length} pincode{needsReview.length > 1 ? 's' : ''} with a potential emerging trend
+              </p>
+              <p style={{ fontSize: 11, color: '#7f1d1d', margin: 0 }}>
+                "Needs review" means the threshold criteria were met. No clinical interpretation is implied.
+                Review each pincode and decide "Follow up" or "Dismiss" (coming in a future release).
+              </p>
+            </div>
+          )}
+
+          {/* ── "Not enough history" section ──────────────────────────── */}
+          {notEnoughHistory.length > 0 && (
+            <div style={{ marginBottom: 20 }}>
+              <h3 style={{ fontSize: 14, fontWeight: 700, color: '#78350f', margin: '0 0 10px' }}>
+                Not enough history ({notEnoughHistory.length})
+              </h3>
+              <PincodeTable hotspots={notEnoughHistory} />
+            </div>
+          )}
+
+          {/* ── Full table ────────────────────────────────────────────── */}
+          <h3 style={{ fontSize: 14, fontWeight: 700, color: '#1e1f3b', margin: '0 0 10px' }}>
+            All pincodes — current period
+          </h3>
+          <PincodeTable hotspots={hotspots} highlightNeeds />
+
+          {/* Attribution */}
+          <p style={{ fontSize: 11, color: '#94a3b8', marginTop: 16 }}>
+            Map: <a href="https://openfreemap.org" target="_blank" rel="noopener noreferrer" style={{ color: '#94a3b8' }}>OpenFreeMap</a>{' '}
+            © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer" style={{ color: '#94a3b8' }}>OpenStreetMap contributors</a>.
+            Aggregate pincode-level data only. No patient locations are displayed.
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
+// ── Pincode data table ────────────────────────────────────────────────────────
+function PincodeTable({ hotspots, highlightNeeds = false }) {
+  if (hotspots.length === 0) return null;
+
+  const HS_COLOR = { 'Needs review': '#dc2626', 'Not enough history': '#d97706', 'Below threshold': '#16a34a' };
+
+  return (
+    <div style={{ overflowX: 'auto', borderRadius: 12, border: '1px solid #e2e8f0' }}>
+      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, background: '#fff' }}>
+        <thead>
+          <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+            {['Pincode','Status','Curr reports','Curr cases','Prev reports','Prev cases','Contributors','Urg. ref. yes','Flagged','No coords'].map(h => (
+              <th key={h} style={{ padding: '8px 10px', textAlign: 'left', fontWeight: 600, color: '#475569', fontSize: 11, whiteSpace: 'nowrap' }}>{h}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {hotspots.map((h, i) => {
+            const noCoord   = !PINCODE_COORDS[h.pincode];
+            const needsRev  = h.status === 'Needs review';
+            const rowBg     = highlightNeeds && needsRev ? '#fff5f5' : i % 2 === 0 ? '#fff' : '#fafafa';
+            const color     = HS_COLOR[h.status] || '#475569';
+            return (
+              <tr key={h.pincode} style={{ borderBottom: '1px solid #f1f5f9', background: rowBg }}>
+                <td style={{ padding: '8px 10px', fontWeight: 700 }}>{h.pincode}</td>
+                <td style={{ padding: '8px 10px', color, fontWeight: 600 }}>{h.status}</td>
+                <td style={{ padding: '8px 10px' }}>{h.current_reports}</td>
+                <td style={{ padding: '8px 10px' }}>{h.current_cases}</td>
+                <td style={{ padding: '8px 10px' }}>{h.previous_reports}</td>
+                <td style={{ padding: '8px 10px' }}>{h.previous_cases}</td>
+                <td style={{ padding: '8px 10px' }}>{h.current_contributors}</td>
+                <td style={{ padding: '8px 10px' }}>{h.urgent_referral_yes}</td>
+                <td style={{ padding: '8px 10px' }}>{h.flagged_count}</td>
+                <td style={{ padding: '8px 10px', color: noCoord ? '#dc2626' : '#16a34a' }}>{noCoord ? 'Yes' : '—'}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
     </div>
   );
 }

@@ -78,11 +78,17 @@ class FakeQuery:
         if self._order:
             field, direction = self._order
             reverse = direction == "DESCENDING"
-            results.sort(
-                key=lambda d: (d.to_dict().get(field) is None,
-                               d.to_dict().get(field, "")),
-                reverse=reverse,
-            )
+
+            def _sort_key(d):
+                v = d.to_dict().get(field)
+                if v is None:
+                    return (1, "")
+                # Normalise to string so datetime and str values compare cleanly
+                if hasattr(v, "isoformat"):
+                    return (0, v.isoformat())
+                return (0, str(v))
+
+            results.sort(key=_sort_key, reverse=reverse)
         if self._limit_n is not None:
             results = results[: self._limit_n]
         return results

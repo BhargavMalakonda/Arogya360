@@ -11,10 +11,12 @@
   },
   "dependencies": {
     "@googlemaps/js-api-loader": "^1.16.8",
+    "@maplibre/maplibre-gl-leaflet": "^0.1.4",
     "canvas-confetti": "^1.9.3",
     "firebase": "^12.19.0",
     "jspdf": "^2.5.2",
     "leaflet": "1.9.4",
+    "maplibre-gl": "^5.24.2",
     "qrcode.react": "4.2.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",

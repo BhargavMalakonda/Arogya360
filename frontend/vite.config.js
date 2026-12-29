@@ -23,6 +23,9 @@ export default defineConfig({
       includeAssets: ['favicon.svg', 'pwa-192.png', 'pwa-512.png'],
 
       workbox: {
+        // Raise the precache size limit to accommodate maplibre-gl (≈2.8 MiB minified).
+        maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,  // 4 MiB
+
         // SPA navigation fallback.
         // When the browser navigates to any route (e.g. /contributor-portal,
         // /dashboard/entry, /dashboard/submissions) and the network is

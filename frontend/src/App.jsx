@@ -17,7 +17,6 @@ import PublicSummary from './pages/PublicSummary';
 import FindCare from './pages/FindCare';
 import EntryPage from './pages/dashboard/EntryPage';
 import SubmissionsPage from './pages/dashboard/SubmissionsPage';
-import HeatmapPage from './pages/dashboard/HeatmapPage';
 import FounderPage from './pages/founder/FounderPage';
 import HospitalAdminPage from './pages/HospitalAdminPage';
 
@@ -33,7 +32,6 @@ function roleDefault(role) {
   if (role === 'platform_admin')  return '/founder';
   if (role === 'hospital_admin')  return '/hospital-admin';
   if (role === 'contributor')     return '/dashboard/entry';
-  if (role === 'health_official') return '/dashboard/heatmap';
   return '/home';
 }
 
@@ -123,20 +121,17 @@ const App = () => (
           <HospitalAdminRoute><HospitalAdminPage /></HospitalAdminRoute>
         } />
 
-        {/* ── Contributor / health_official dashboard ───────────────────── */}
+        {/* ── Contributor-only dashboard ────────────────────────────────── */}
         <Route
           path="/dashboard"
-          element={<DashboardRoute requiredRoles={['contributor', 'health_official']} />}
+          element={<DashboardRoute requiredRoles={['contributor']} />}
         >
-          <Route index element={<RoleIndexRedirect />} />
+          <Route index element={<Navigate to="/dashboard/entry" replace />} />
           <Route path="entry" element={
             <RoleRoute allowedRoles={['contributor']}><EntryPage /></RoleRoute>
           }/>
           <Route path="submissions" element={
             <RoleRoute allowedRoles={['contributor']}><SubmissionsPage /></RoleRoute>
-          }/>
-          <Route path="heatmap" element={
-            <RoleRoute allowedRoles={['health_official']}><HeatmapPage /></RoleRoute>
           }/>
         </Route>
 
@@ -164,12 +159,6 @@ const App = () => (
     </BrowserRouter>
   </AuthProvider>
 );
-
-function RoleIndexRedirect() {
-  const { role } = useAuth();
-  if (role === 'health_official') return <Navigate to="/dashboard/heatmap" replace />;
-  return <Navigate to="/dashboard/entry" replace />;
-}
 
 function CatchAll() {
   const { user, role, loading } = useAuth();
