@@ -21,11 +21,12 @@
       "collectionGroup": "assessments",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "uid",                  "order": "ASCENDING" },
-        { "fieldPath": "follow_up_completed",  "order": "ASCENDING" },
-        { "fieldPath": "follow_up_date",       "order": "ASCENDING" }
+        { "fieldPath": "uid",                 "order": "ASCENDING" },
+        { "fieldPath": "follow_up_completed", "order": "ASCENDING" },
+        { "fieldPath": "follow_up_date",      "order": "ASCENDING" }
       ]
     },
+
     {
       "collectionGroup": "health_reports",
       "queryScope": "COLLECTION",
@@ -42,6 +43,69 @@
         { "fieldPath": "created_at",   "order": "DESCENDING" }
       ]
     },
+
+    {
+      "_comment": "Idempotency check — scoped to (uploader_uid, org_id, client_report_id)",
+      "collectionGroup": "health_reports",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "uploader_uid",     "order": "ASCENDING" },
+        { "fieldPath": "org_id",           "order": "ASCENDING" },
+        { "fieldPath": "client_report_id", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "_comment": "Contributor own list — uploader_uid + org_id + order by created_at DESC",
+      "collectionGroup": "health_reports",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "uploader_uid", "order": "ASCENDING"  },
+        { "fieldPath": "org_id",       "order": "ASCENDING"  },
+        { "fieldPath": "created_at",   "order": "DESCENDING" }
+      ]
+    },
+
+    {
+      "_comment": "Org list — no extra filter",
+      "collectionGroup": "health_reports",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "org_id",     "order": "ASCENDING"  },
+        { "fieldPath": "created_at", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "_comment": "Org list — filtered by category",
+      "collectionGroup": "health_reports",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "org_id",     "order": "ASCENDING"  },
+        { "fieldPath": "category",   "order": "ASCENDING"  },
+        { "fieldPath": "created_at", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "_comment": "Org list — filtered by status",
+      "collectionGroup": "health_reports",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "org_id",     "order": "ASCENDING"  },
+        { "fieldPath": "status",     "order": "ASCENDING"  },
+        { "fieldPath": "created_at", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "_comment": "Org list — filtered by category AND status",
+      "collectionGroup": "health_reports",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "org_id",     "order": "ASCENDING"  },
+        { "fieldPath": "category",   "order": "ASCENDING"  },
+        { "fieldPath": "status",     "order": "ASCENDING"  },
+        { "fieldPath": "created_at", "order": "DESCENDING" }
+      ]
+    },
+
     {
       "collectionGroup": "health_reports",
       "queryScope": "COLLECTION",
@@ -96,17 +160,43 @@
       ]
     },
     {
+      "_comment": "checkins.py community query — pincode + esi_level + created_at range",
+      "collectionGroup": "health_reports",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "pincode",    "order": "ASCENDING" },
+        { "fieldPath": "esi_level",  "order": "ASCENDING" },
+        { "fieldPath": "created_at", "order": "ASCENDING" }
+      ]
+    },
+
+    {
+      "_comment": "Count / enforce limit — role + org_id + disabled (no order_by)",
+      "collectionGroup": "users",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "role",     "order": "ASCENDING" },
+        { "fieldPath": "org_id",   "order": "ASCENDING" },
+        { "fieldPath": "disabled", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "_comment": "List contributors — role + org_id + order by created_at ASC",
+      "collectionGroup": "users",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "role",       "order": "ASCENDING" },
+        { "fieldPath": "org_id",     "order": "ASCENDING" },
+        { "fieldPath": "created_at", "order": "ASCENDING" }
+      ]
+    },
+
+    {
       "collectionGroup": "health_report_flags",
       "queryScope": "COLLECTION",
       "fields": [
-        {
-          "fieldPath": "report_id",
-          "order": "ASCENDING"
-        },
-        {
-          "fieldPath": "created_at",
-          "order": "DESCENDING"
-        }
+        { "fieldPath": "report_id",  "order": "ASCENDING"  },
+        { "fieldPath": "created_at", "order": "DESCENDING" }
       ]
     }
   ],

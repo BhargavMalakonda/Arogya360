@@ -62,9 +62,12 @@ node_modules/
 # Yarn Integrity file
 .yarn-integrity
 
-# dotenv environment variables file
+# dotenv environment variables file — covers both frontend/ and backend/
 .env
 .env.local
+.env.*.local
+backend/.env
+frontend/.env
 
 # dataconnect generated files
 .dataconnect

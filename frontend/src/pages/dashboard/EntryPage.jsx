@@ -1,27 +1,19 @@
 /**
  * EntryPage.jsx  —  /dashboard/entry
  * ------------------------------------
- * Contributor ESI case entry form.
+ * Contributor health-report entry form.
  *
- * This is the form section of the former ContributorPortal, moved into the
- * /dashboard route area.  All Stage 3 offline behavior is preserved:
- *   - navigator.onLine quick gate
- *   - Falls back to IndexedDB queue on network failure (via enqueue())
- *   - Pending banner and sync message come from DashboardLayout's shared
- *     useOfflineSync instance — no second hook, no duplicate state
- *   - client_report_id is generated here, stable per submission attempt
- *
- * Receives shared state from DashboardLayout via React Router Outlet context.
- *
- * Known Stage 3 issue: offline hard-refresh (Ctrl+Shift+R) fails — this is
- * a browser-spec behavior, documented in Stage 3, not addressed here.
+ * Changes from previous version:
+ *   - esi_level removed; replaced by urgent_referral (yes / no / not_assessed)
+ *   - enqueue() now receives the current user uid as a second argument so
+ *     queued items are tagged with owner_uid and only synced under that user
  */
 
 import React, { useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
+import { useAuth } from '../../context/AuthContext';
 import { enqueue } from '../../lib/reportQueue';
 
-// ── Constants ─────────────────────────────────────────────────────────────────
 const CATEGORIES = [
   { value: 'respiratory',    label: 'Respiratory' },
   { value: 'cardiovascular', label: 'Cardiovascular' },
@@ -29,15 +21,11 @@ const CATEGORIES = [
   { value: 'general',        label: 'General / Viral' },
 ];
 
-const ESI_LEVELS = [1, 2, 3, 4, 5];
-
-const ESI_LABELS = {
-  1: 'ESI-1 — Resuscitation',
-  2: 'ESI-2 — Emergent',
-  3: 'ESI-3 — Urgent',
-  4: 'ESI-4 — Less Urgent',
-  5: 'ESI-5 — Non-Urgent',
-};
+const URGENT_REFERRAL_OPTIONS = [
+  { value: 'not_assessed', label: 'Not assessed' },
+  { value: 'yes',          label: 'Yes — urgent referral needed' },
+  { value: 'no',           label: 'No — not urgent' },
+];
 
 function generateClientReportId() {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
@@ -49,18 +37,18 @@ function today() {
 }
 
 const EMPTY_FORM = {
-  pincode:       '',
-  category:      'respiratory',
-  esi_level:     3,
-  reported_date: today(),
-  mode:          'individual',
-  case_count:    '',
+  pincode:          '',
+  category:         'respiratory',
+  urgent_referral:  'not_assessed',
+  reported_date:    today(),
+  mode:             'individual',
+  case_count:       '',
 };
 
 const EntryPage = () => {
-  // Shared offline state from DashboardLayout (single useOfflineSync instance)
   const { apiFetch, isOnline, pendingCount, syncMessage, refreshPending, loadReports } =
     useOutletContext();
+  const { user } = useAuth();
 
   const [form, setForm]               = useState(EMPTY_FORM);
   const [submitting, setSubmitting]   = useState(false);
@@ -72,15 +60,14 @@ const EntryPage = () => {
     const { name, value } = e.target;
     setForm(prev => ({
       ...prev,
-      [name]: name === 'esi_level' || name === 'case_count'
-        ? value === '' ? '' : Number(value)
-        : value,
+      [name]: name === 'case_count' ? (value === '' ? '' : Number(value)) : value,
     }));
   };
 
   const _queuePayload = async (payload) => {
     try {
-      await enqueue(payload);
+      // Pass current user uid so the queue is user-scoped.
+      await enqueue(payload, user?.uid || null);
       await refreshPending();
       setQueued(true);
       setForm({ ...EMPTY_FORM, reported_date: today() });
@@ -113,15 +100,14 @@ const EntryPage = () => {
     const client_report_id = generateClientReportId();
     const payload = {
       client_report_id,
-      pincode:       form.pincode,
-      category:      form.category,
-      esi_level:     Number(form.esi_level),
-      reported_date: form.reported_date,
-      mode:          form.mode,
-      case_count:    Number(form.case_count),
+      pincode:         form.pincode,
+      category:        form.category,
+      urgent_referral: form.urgent_referral,
+      reported_date:   form.reported_date,
+      mode:            form.mode,
+      case_count:      Number(form.case_count),
     };
 
-    // Quick offline gate (navigator.onLine is a hint, not guaranteed)
     if (!navigator.onLine) {
       await _queuePayload(payload);
       setSubmitting(false);
@@ -134,6 +120,10 @@ const EntryPage = () => {
         body:   JSON.stringify(payload),
       });
 
+      if (res.status === 401) {
+        setFormError('Your account or organisation is inactive. Please contact your admin.');
+        return;
+      }
       if (res.status === 403) {
         setFormError('Access denied. Only contributors can submit reports.');
         return;
@@ -153,10 +143,9 @@ const EntryPage = () => {
           : `Report submitted (ID: ${created.id}).`,
       );
       setForm({ ...EMPTY_FORM, reported_date: today() });
-      await loadReports();     // refresh the shared submissions list
+      await loadReports();
 
     } catch {
-      // Network failure — queue, do NOT show a success message
       await _queuePayload(payload);
     } finally {
       setSubmitting(false);
@@ -170,7 +159,6 @@ const EntryPage = () => {
     <div>
       {/* ── Connectivity + sync banners ───────────────────────────────────── */}
       <div style={{ marginBottom: 14, display: 'flex', flexDirection: 'column', gap: 6 }}>
-        {/* Connectivity badge */}
         <div style={{
           display: 'inline-flex', alignItems: 'center', gap: 6,
           padding: '4px 10px', borderRadius: 999, fontSize: 12, fontWeight: 600,
@@ -186,7 +174,6 @@ const EntryPage = () => {
           {isOnline ? 'Online' : 'Offline'}
         </div>
 
-        {/* Pending sync banner */}
         {showPendingBanner && (
           <div style={{
             padding: '8px 14px', borderRadius: 10, fontSize: 13, fontWeight: 500,
@@ -198,7 +185,6 @@ const EntryPage = () => {
           </div>
         )}
 
-        {/* Sync confirmation */}
         {showSyncBanner && (
           <div style={{
             padding: '8px 14px', borderRadius: 10, fontSize: 13, fontWeight: 500,
@@ -208,7 +194,6 @@ const EntryPage = () => {
           </div>
         )}
 
-        {/* Queued-this-session notice */}
         {queued && !showPendingBanner && !showSyncBanner && (
           <div style={{
             padding: '8px 14px', borderRadius: 10, fontSize: 13,
@@ -221,7 +206,7 @@ const EntryPage = () => {
 
       {/* ── Form card ─────────────────────────────────────────────────────── */}
       <section style={cardStyle}>
-        <h2 style={sectionHeading}>Report ESI Cases</h2>
+        <h2 style={sectionHeading}>Submit a Health Report</h2>
         <form onSubmit={handleSubmit} noValidate>
           <div style={grid2}>
             <div style={fieldWrap}>
@@ -256,22 +241,22 @@ const EntryPage = () => {
             </div>
           </div>
 
-          {/* ESI Level */}
-          <div style={{ ...fieldWrap, marginTop: 10 }}>
-            <p style={{ ...labelStyle, marginBottom: 6 }}>ESI Level *</p>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 16px' }}>
-              {ESI_LEVELS.map(lvl => (
-                <label key={lvl} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
-                  <input type="radio" name="esi_level" value={lvl}
-                    checked={form.esi_level === lvl} onChange={handleChange} />
-                  {ESI_LABELS[lvl]}
+          {/* Urgent referral */}
+          <div style={{ ...fieldWrap, marginTop: 14 }}>
+            <p style={{ ...labelStyle, marginBottom: 6 }}>Urgent referral needed?</p>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 20px' }}>
+              {URGENT_REFERRAL_OPTIONS.map(opt => (
+                <label key={opt.value} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
+                  <input type="radio" name="urgent_referral" value={opt.value}
+                    checked={form.urgent_referral === opt.value} onChange={handleChange} />
+                  {opt.label}
                 </label>
               ))}
             </div>
           </div>
 
           {/* Mode */}
-          <div style={{ ...fieldWrap, marginTop: 10 }}>
+          <div style={{ ...fieldWrap, marginTop: 12 }}>
             <p style={{ ...labelStyle, marginBottom: 6 }}>Reporting Mode *</p>
             <div style={{ display: 'flex', gap: 20 }}>
               {['individual', 'bulk'].map(m => (
@@ -284,7 +269,7 @@ const EntryPage = () => {
             </div>
           </div>
 
-          {formError && <p style={{ color: '#dc2626', fontSize: 13, marginTop: 8 }} role="alert">{formError}</p>}
+          {formError   && <p style={{ color: '#dc2626', fontSize: 13, marginTop: 8 }} role="alert">{formError}</p>}
           {formSuccess && <p style={{ color: '#15803d', fontSize: 13, marginTop: 8 }} role="status">{formSuccess}</p>}
 
           <button type="submit" disabled={submitting} style={submitBtn}>
@@ -296,7 +281,6 @@ const EntryPage = () => {
   );
 };
 
-// ── Inline styles ─────────────────────────────────────────────────────────────
 const cardStyle = {
   background: 'rgba(255,255,255,0.90)', border: '1px solid #e2e8f0',
   borderRadius: 16, padding: '20px 20px 24px',

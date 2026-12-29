@@ -14,55 +14,49 @@ export const useAuth = () => {
 };
 
 export const AuthProvider = ({ children }) => {
-  const [user, setUser] = useState(null);
+  const [user, setUser]               = useState(null);
   const [userProfile, setUserProfile] = useState(null);
-  // loading stays TRUE until the full async sequence (auth check + Firestore fetch)
-  // has resolved at least once. It NEVER drops to false before that is complete.
-  const [loading, setLoading] = useState(true);
+  // role comes from the Firebase ID token custom claims (getIdTokenResult),
+  // NOT from the Firestore document, so it reflects what the backend enforces.
+  const [role, setRole]               = useState(null);
+  // loading stays TRUE until the full async sequence (auth check + claims fetch
+  // + Firestore fetch) has resolved at least once.
+  const [loading, setLoading]         = useState(true);
 
   useEffect(() => {
-    // isMounted guards against StrictMode's double-invoke unmount/remount cycle:
-    // if the effect cleanup runs before the async getDoc resolves, we must not
-    // call setLoading(false) on the dead first instance.
     let isMounted = true;
 
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      // If this callback fires after the effect has been cleaned up (StrictMode
-      // unmount, or component unmount), discard the result entirely.
       if (!isMounted) return;
 
       if (firebaseUser) {
-        // Do NOT touch loading or user state until the full profile fetch is done.
-        // This ensures IndexRedirect never evaluates while userProfile is still null
-        // for a user who actually has a Firestore document.
         try {
-          const userRef = doc(db, 'users', firebaseUser.uid);
+          // Force-refresh so we always get the latest custom claims
+          // (role, org_id) written by the backend after account creation.
+          const tokenResult = await firebaseUser.getIdTokenResult(/* forceRefresh */ true);
+          const claimedRole = tokenResult.claims.role || null;
+
+          // Also fetch the Firestore profile for display fields (name, etc.).
+          const userRef  = doc(db, 'users', firebaseUser.uid);
           const userSnap = await getDoc(userRef);
 
-          // Check again after the await — the component may have unmounted
-          // while getDoc was in flight (e.g. StrictMode cleanup).
           if (!isMounted) return;
 
-          if (userSnap.exists()) {
-            setUserProfile(userSnap.data());
-          } else {
-            setUserProfile(null);
-          }
+          setRole(claimedRole);
+          setUserProfile(userSnap.exists() ? userSnap.data() : null);
         } catch (err) {
-          console.error('[AuthContext] getDoc failed:', err);
+          console.error('[AuthContext] token/profile fetch failed:', err);
           if (!isMounted) return;
+          setRole(null);
           setUserProfile(null);
         }
 
-        // Set user and drop loading in a single batch, AFTER profile is settled.
-        // React 18/19 batches these two calls into one render since they're in
-        // the same async continuation.
         setUser(firebaseUser);
         setLoading(false);
       } else {
-        // Logged out — clear everything and drop loading.
         setUser(null);
         setUserProfile(null);
+        setRole(null);
         setLoading(false);
       }
     });
@@ -73,29 +67,25 @@ export const AuthProvider = ({ children }) => {
     };
   }, []);
 
-  const logout = () => {
-    signOut(auth);
-  };
+  const logout = () => signOut(auth);
 
   const refreshProfile = async () => {
-    if (user) {
-      try {
-        const userRef = doc(db, 'users', user.uid);
-        const userSnap = await getDoc(userRef);
-        if (userSnap.exists()) {
-          setUserProfile(userSnap.data());
-        } else {
-          setUserProfile(null);
-        }
-      } catch (err) {
-        console.error('[AuthContext] refreshProfile failed:', err);
-      }
+    if (!user) return;
+    try {
+      const tokenResult = await user.getIdTokenResult(true);
+      setRole(tokenResult.claims.role || null);
+      const userRef  = doc(db, 'users', user.uid);
+      const userSnap = await getDoc(userRef);
+      setUserProfile(userSnap.exists() ? userSnap.data() : null);
+    } catch (err) {
+      console.error('[AuthContext] refreshProfile failed:', err);
     }
   };
 
   const value = {
     user,
     userProfile,
+    role,       // from token claims — use this for routing/guard decisions
     loading,
     logout,
     refreshProfile,

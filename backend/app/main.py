@@ -14,6 +14,8 @@ from app.routes.hotspots import router as hotspots_router
 from app.routes.investigate import router as investigate_router
 from app.routes.corrections import router as corrections_router
 from app.routes.checkins import router as checkins_router
+from app.routes.platform import router as platform_router
+from app.routes.org_contributors import router as org_contributors_router
 
 # ── Firebase ───────────────────────────────────────────────────────────────────
 initialize_firebase()
@@ -49,3 +51,5 @@ app.include_router(hotspots_router)
 app.include_router(investigate_router)
 app.include_router(corrections_router)
 app.include_router(checkins_router)
+app.include_router(platform_router)
+app.include_router(org_contributors_router)

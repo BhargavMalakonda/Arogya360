@@ -52,7 +52,7 @@ const OFFICIAL_TABS = [
 ];
 
 const DashboardLayout = () => {
-  const { userProfile, logout } = useAuth();
+  const { userProfile, user, logout } = useAuth();
   const navigate = useNavigate();
 
   const role    = userProfile?.role            || '';
@@ -97,7 +97,7 @@ const DashboardLayout = () => {
 
   // ── Offline sync hook — ONE instance for the whole dashboard ──────────────
   const { isOnline, pendingCount, syncMessage, refreshPending } =
-    useOfflineSync(apiFetch, handleSyncSuccess);
+    useOfflineSync(apiFetch, handleSyncSuccess, user?.uid);
 
   const handleLogout = () => {
     logout();

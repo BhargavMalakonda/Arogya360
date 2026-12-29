@@ -6,14 +6,16 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    // ── users ──────────────────────────────────────────────────────────────
+    // Each user may read and write only their own document.
+    // Reviewed: appropriate for the patient-facing app (Auth + Onboarding).
+    // NOTE (open surface): a signed-in user can read their own role, org_id,
+    // and disabled flag directly. This is intentional — the app reads the
+    // profile on login. It does NOT allow reading any other user's document.
     match /users/{uid} {
       allow read, create, update: if signedIn() && request.auth.uid == uid;
       allow delete: if false;
 
-      // ── checkins sub-collection (Cure AI) ──────────────────────────────
-      // Each user can only read/write their own check-ins.
-      // The sub-collection path users/{uid}/checkins automatically scopes
-      // access to the owning uid — no extra field check needed here.
       match /checkins/{checkinId} {
         allow create: if signedIn() && request.auth.uid == uid;
         allow read:   if signedIn() && request.auth.uid == uid;
@@ -22,6 +24,12 @@ service cloud.firestore {
       }
     }
 
+    // ── assessments ────────────────────────────────────────────────────────
+    // Scoped to the owning uid on every operation.
+    // NOTE (open surface): patient-facing — each user can CRUD their own
+    // assessment history via the client SDK. This is correct and intentional.
+    // Hotspot / community aggregation reads are done server-side via the
+    // Admin SDK and are not covered by these rules.
     match /assessments/{id} {
       allow create: if signedIn()
                     && request.resource.data.uid == request.auth.uid;
@@ -30,87 +38,68 @@ service cloud.firestore {
                                   && resource.data.uid == request.auth.uid;
     }
 
-    // ── health_reports collection ──────────────────────────────────────────
-    // Access is gated on the `role` custom claim set via the Admin SDK.
-    // The collection may be empty during the auth-foundation stage; rules are
-    // enforced from the moment they are deployed regardless of data presence.
+    // ── health_reports ─────────────────────────────────────────────────────
+    // ALL client-SDK access is denied.
     //
-    // contributor  : create any document; read/update only their own documents
-    //                (uploader_uid == request.auth.uid).
-    // health_official : read all documents in the collection (read-only).
-    // All other principals (including authenticated regular users) are denied
-    // by the catch-all rule below.
+    // Rationale:
+    //   * Submission, listing, and org-level reading are gated through the
+    //     backend API (Admin SDK) which enforces role, org_id from token,
+    //     ownership, and disabled/active checks that cannot be expressed here
+    //     without cross-document joins.
+    //   * hospital_admin, platform_admin, and contributor access is ALL
+    //     handled via the API — no client-SDK path exists or is needed.
+    //   * The old health_official read rule is removed because that role no
+    //     longer exists in the system.
+    //
+    // Replaces the previous rules that allowed contributor create/read and
+    // health_official read-all — both of those paths are now API-only.
     match /health_reports/{reportId} {
-      // Contributors can submit a new report.
-      allow create: if signedIn()
-                    && request.auth.token.role == "contributor"
-                    && request.resource.data.uploader_uid == request.auth.uid;
-
-      // Contributors can read/update only documents they uploaded.
-      allow read, update: if signedIn()
-                          && request.auth.token.role == "contributor"
-                          && resource.data.uploader_uid == request.auth.uid;
-
-      // Health officials have read access to the entire collection.
-      allow read: if signedIn()
-                  && request.auth.token.role == "health_official";
-
-      // No delete for any role at this stage.
-      allow delete: if false;
+      allow read, write: if false;
     }
 
-    // ── health_report_flags collection ────────────────────────────────────
-    // Created by health officials when flagging a contributor's report.
-    // Contributors can read flags on their own reports so they know what
-    // was flagged and why.  No one may delete flags.
+    // ── health_report_flags ────────────────────────────────────────────────
+    // ALL client-SDK access is denied.
+    //
+    // Rationale:
+    //   * Flagging is a hospital_admin API operation (POST /api/corrections/flag).
+    //   * Contributors read their flags through GET /api/reports which returns
+    //     status="flagged" on the report — they never need to query this
+    //     collection directly.
+    //   * The previous rule that allowed any contributor to read all flags is
+    //     removed; the backend filters by ownership before returning data.
     match /health_report_flags/{flagId} {
-      // Health officials create flags.
-      allow create: if signedIn()
-                    && request.auth.token.role == "health_official";
-
-      // Health officials can read all flags.
-      allow read: if signedIn()
-                  && request.auth.token.role == "health_official";
-
-      // Contributors can read flags only on reports they own.
-      // The flag document stores the report_id; the report document stores
-      // uploader_uid.  Because Firestore rules cannot join across documents,
-      // we rely on the backend (Admin SDK) to enforce this scoping; here we
-      // allow any authenticated contributor to read flags so they can see
-      // their own via the backend-filtered API.
-      // A tighter rule would require a denormalized uploader_uid on the flag —
-      // that can be added in a future hardening pass without changing the API.
-      allow read: if signedIn()
-                  && request.auth.token.role == "contributor";
-
-      // No update or delete for any role.
-      allow write: if false;
+      allow read, write: if false;
     }
 
-    // ── health_report_corrections collection ──────────────────────────────
-    // Created by contributors when responding to a flag (corrected/confirmed).
-    // Health officials can read all corrections to monitor the workflow.
-    // uploader_uid is stored on each correction document so ownership rules
-    // can be expressed directly without a cross-document join.
+    // ── health_report_corrections ──────────────────────────────────────────
+    // ALL client-SDK access is denied.
+    //
+    // Rationale:
+    //   * Corrections are written via POST /api/corrections/respond.
+    //   * Correction data is surfaced to the UI through the report status
+    //     field returned by GET /api/reports — no direct collection query needed.
     match /health_report_corrections/{correctionId} {
-      // Contributors create corrections on their own reports only.
-      allow create: if signedIn()
-                    && request.auth.token.role == "contributor"
-                    && request.resource.data.uploader_uid == request.auth.uid;
-
-      // Contributors can read their own correction documents.
-      allow read: if signedIn()
-                  && request.auth.token.role == "contributor"
-                  && resource.data.uploader_uid == request.auth.uid;
-
-      // Health officials can read all corrections.
-      allow read: if signedIn()
-                  && request.auth.token.role == "health_official";
-
-      // No update or delete for any role.
-      allow update, delete: if false;
+      allow read, write: if false;
     }
 
+    // ── organisations ──────────────────────────────────────────────────────
+    // ALL client-SDK access is denied.
+    //
+    // Rationale:
+    //   * Organisation management (create, disable, set limit) is exclusively
+    //     a backend operation via /api/platform/hospitals.
+    //   * hospital_admin and contributor never need to read the organisations
+    //     document directly — the backend reads it internally.
+    //   * This rule is explicit (defence-in-depth) even though the catch-all
+    //     below would also deny it.
+    match /organisations/{orgId} {
+      allow read, write: if false;
+    }
+
+    // ── Catch-all ──────────────────────────────────────────────────────────
+    // Deny every collection and document not explicitly matched above.
+    // This covers health_report_* sub-paths, any future collections, and
+    // any mistyped collection names.
     match /{document=**} {
       allow read, write: if false;
     }
