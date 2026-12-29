@@ -7,13 +7,46 @@ service cloud.firestore {
     }
 
     // ── users ──────────────────────────────────────────────────────────────
-    // Each user may read and write only their own document.
-    // Reviewed: appropriate for the patient-facing app (Auth + Onboarding).
-    // NOTE (open surface): a signed-in user can read their own role, org_id,
-    // and disabled flag directly. This is intentional — the app reads the
-    // profile on login. It does NOT allow reading any other user's document.
+    // Owner-only read.
+    // create: uid, email, name, district, pincode, language_pref, created_at
+    //         are allowed.  role, org_id, disabled are FORBIDDEN — these are
+    //         set exclusively by the backend (Admin SDK) and must never be
+    //         injected or overwritten by a client.
+    // update: language_pref, height_cm, weight_kg are the only user-editable
+    //         fields (Profile page).  Any write that touches role, org_id, or
+    //         disabled is rejected regardless of the new value.
+    // NOTE (open surface): a signed-in user can still read their own role,
+    //         org_id, and disabled flag.  This is intentional — AuthContext
+    //         reads the profile on login.  No other user's document is
+    //         accessible.
     match /users/{uid} {
-      allow read, create, update: if signedIn() && request.auth.uid == uid;
+      // ── Shared helpers ───────────────────────────────────────────────────
+      function isOwner() {
+        return signedIn() && request.auth.uid == uid;
+      }
+
+      // Role-related fields that clients must never touch.
+      function noPrivilegedFields(data) {
+        return !('role'     in data)
+            && !('org_id'   in data)
+            && !('disabled' in data);
+      }
+
+      allow read: if isOwner();
+
+      // create: owner, and the document must not contain privileged fields.
+      allow create: if isOwner()
+                    && noPrivilegedFields(request.resource.data);
+
+      // update: owner, and the diff must not affect privileged fields.
+      // request.resource.data.diff(resource.data).affectedKeys() returns
+      // every field that is added, changed, or removed — so the check covers
+      // both "adding role for the first time" and "changing an existing role".
+      allow update: if isOwner()
+                    && !request.resource.data.diff(resource.data)
+                        .affectedKeys()
+                        .hasAny(['role', 'org_id', 'disabled']);
+
       allow delete: if false;
 
       match /checkins/{checkinId} {

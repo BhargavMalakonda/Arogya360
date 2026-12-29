@@ -184,6 +184,7 @@ class FakeAuthUser:
         self.uid          = uid
         self.email        = email
         self.display_name = display_name
+        self.disabled     = False
 
 
 class FakeFirebaseAuth:
@@ -223,6 +224,19 @@ class FakeFirebaseAuth:
 
     def set_custom_user_claims(self, uid, claims):
         self._claims[uid] = claims
+
+    def update_user(self, uid, **kwargs):
+        """Accept any update kwargs (disabled, display_name, etc.) — no-op in fake."""
+        if uid not in self._by_uid:
+            raise self.UserNotFoundError(uid)
+        user = self._by_uid[uid]
+        if "disabled" in kwargs:
+            user.disabled = kwargs["disabled"]
+
+    def revoke_refresh_tokens(self, uid):
+        """No-op in fake — just check the uid exists."""
+        if uid not in self._by_uid:
+            raise self.UserNotFoundError(uid)
 
     def verify_id_token(self, token, check_revoked=False, clock_skew_seconds=0):
         if token not in self._tokens:
@@ -267,10 +281,10 @@ def _make_firebase_modules():
     fa_auth.get_user_by_email       = _fake_auth.get_user_by_email
     fa_auth.delete_user             = _fake_auth.delete_user
     fa_auth.set_custom_user_claims  = _fake_auth.set_custom_user_claims
+    fa_auth.update_user             = _fake_auth.update_user
+    fa_auth.revoke_refresh_tokens   = _fake_auth.revoke_refresh_tokens
     fa_auth.verify_id_token         = _fake_auth.verify_id_token
-    fa.auth = fa_auth
-
-    # firebase_admin.firestore
+    fa.auth = fa_auth    # firebase_admin.firestore
     fa_fs = types.ModuleType("firebase_admin.firestore")
     fa_fs.client = lambda: _fake_fs
 

@@ -319,9 +319,8 @@ async def set_contributor_status(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Contributor not found.")
 
     if not body.disabled:
-        # Re-enabling: enforce the limit inside a transaction.
-        # The count query passes the transaction object so it is part of
-        # the same atomic read set as the update.
+        # Re-enabling: enforce the limit inside a transaction, then
+        # re-enable the Firebase Auth account so the user can sign in.
         transaction = db.transaction()
 
         @firebase_admin.firestore.transactional
@@ -363,9 +362,38 @@ async def set_contributor_status(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Failed to enable contributor.",
             )
+
+        # Re-enable the Firebase Auth account so the user can sign in again.
+        try:
+            firebase_admin.auth.update_user(contributor_uid, disabled=False)
+        except Exception as exc:
+            # Firestore is already updated; log the Auth failure but don't
+            # surface it as a server error — the admin can retry.
+            logger.error(
+                "Failed to re-enable Firebase Auth account %s: %s",
+                contributor_uid, exc,
+            )
+
     else:
-        # Disabling never needs a limit check.
+        # Disabling: update Firestore, disable the Auth account, and revoke
+        # all existing refresh tokens so active sessions are terminated.
         user_ref.update({"disabled": True, "updated_at": _now()})
+
+        try:
+            firebase_admin.auth.update_user(contributor_uid, disabled=True)
+        except Exception as exc:
+            logger.error(
+                "Failed to disable Firebase Auth account %s: %s",
+                contributor_uid, exc,
+            )
+
+        try:
+            firebase_admin.auth.revoke_refresh_tokens(contributor_uid)
+        except Exception as exc:
+            logger.error(
+                "Failed to revoke refresh tokens for %s: %s",
+                contributor_uid, exc,
+            )
 
     logger.info(
         "Contributor %s disabled=%s set by hospital_admin uid=%s org_id=%s",
