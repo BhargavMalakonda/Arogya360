@@ -190,15 +190,9 @@ def main():
     print("All tokens and passwords are held in memory only.\n")
 
     # ── Read Firebase Web API key ──────────────────────────────────────────
-    # Load .env if present (simple parser — no extra deps)
-    env_path = os.path.join(os.path.dirname(__file__), "..", ".env")
-    if os.path.isfile(env_path):
-        with open(env_path, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith("#") and "=" in line:
-                    k, _, v = line.partition("=")
-                    os.environ.setdefault(k.strip(), v.strip())
+    from dotenv import load_dotenv
+    load_dotenv(dotenv_path=os.path.join(os.path.dirname(__file__), "..", ".env"),
+                override=False)
 
     api_key = os.environ.get("FIREBASE_WEB_API_KEY", "").strip()
     if not api_key:
