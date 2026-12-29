@@ -129,7 +129,19 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // ── Catch-all ──────────────────────────────────────────────────────────
+    // ── hotspot_decisions ──────────────────────────────────────────────────
+    // ALL client-SDK access is denied.
+    //
+    // Rationale:
+    //   * Decisions are written and read exclusively via the backend API
+    //     (Admin SDK), which enforces org_id from the verified token and
+    //     rechecks the hotspot status before persisting.
+    //   * No client-SDK path is needed or permitted.
+    match /hotspot_decisions/{decisionId} {
+      allow read, write: if false;
+    }
+
+    // ── Catch-all ─────────────────────────────────────────────────────────
     // Deny every collection and document not explicitly matched above.
     // This covers health_report_* sub-paths, any future collections, and
     // any mistyped collection names.

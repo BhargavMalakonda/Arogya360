@@ -100,7 +100,7 @@ const HOTSPOT_STATUS_COLOR = {
 
 export default function HospitalAdminPage() {
   const { logout, userProfile } = useAuth();
-  const [tab, setTab] = useState('contributors');  // 'contributors' | 'reports' | 'hotspots'
+  const [tab, setTab] = useState('overview');  // 'overview'|'contributors'|'reports'|'hotspots'|'outreach'
 
   return (
     <div style={{ minHeight: '100vh', background: '#f5f2ff', fontFamily: 'system-ui, -apple-system, sans-serif' }}>
@@ -117,16 +117,136 @@ export default function HospitalAdminPage() {
 
       {/* Tab bar */}
       <div style={{ background: '#fff', borderBottom: '1px solid #e2e8f0', padding: '0 24px', display: 'flex', gap: 0 }}>
-        {[['contributors', 'Contributors'], ['reports', 'Reports'], ['hotspots', 'Community Hotspots']].map(([key, label]) => (
-          <button key={key} onClick={() => setTab(key)} style={{ padding: '12px 20px', fontSize: 13, fontWeight: 600, background: 'none', border: 'none', borderBottom: tab === key ? '2px solid #5856D6' : '2px solid transparent', color: tab === key ? '#5856D6' : '#64748b', cursor: 'pointer' }}>{label}</button>
-        ))}
+        {[
+          ['overview',      'Overview'],
+          ['contributors',  'Contributors'],
+          ['reports',       'Reports'],
+          ['hotspots',      'Community Hotspots'],
+          ['outreach',      'Outreach Planning'],
+        ].map(([key, label]) => {
+          const disabled = key === 'outreach';
+          return (
+            <button key={key} onClick={() => !disabled && setTab(key)}
+              title={disabled ? 'Coming soon' : undefined}
+              style={{
+                padding: '12px 20px', fontSize: 13, fontWeight: 600,
+                background: 'none', border: 'none',
+                borderBottom: tab === key ? '2px solid #5856D6' : '2px solid transparent',
+                color: disabled ? '#c7c4d6' : tab === key ? '#5856D6' : '#64748b',
+                cursor: disabled ? 'not-allowed' : 'pointer',
+              }}>
+              {label}{disabled && <span style={{ marginLeft: 5, fontSize: 10, color: '#c7c4d6', fontWeight: 400 }}>Coming soon</span>}
+            </button>
+          );
+        })}
       </div>
 
       <main style={{ maxWidth: tab === 'hotspots' ? 1100 : 900, margin: '0 auto', padding: '28px 20px' }}>
-        {tab === 'contributors' && <ContributorsTab />}
-        {tab === 'reports'      && <ReportsTab />}
-        {tab === 'hotspots'     && <HotspotsTab />}
+        {tab === 'overview'      && <OverviewTab />}
+        {tab === 'contributors'  && <ContributorsTab />}
+        {tab === 'reports'       && <ReportsTab />}
+        {tab === 'hotspots'      && <HotspotsTab />}
       </main>
+    </div>
+  );
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Overview tab
+// ══════════════════════════════════════════════════════════════════════════════
+
+function OverviewTab() {
+  const [data, setData]       = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError]     = useState('');
+
+  const load = useCallback(async () => {
+    setLoading(true); setError('');
+    try {
+      const [rRes, cRes, hRes] = await Promise.all([
+        apiFetch('/api/reports/org'),
+        apiFetch('/api/org/contributors'),
+        apiFetch('/api/hotspots?period=7d'),
+      ]);
+      if (!rRes.ok || !cRes.ok || !hRes.ok)
+        throw new Error(`Server error (reports:${rRes.status} contribs:${cRes.status} hotspots:${hRes.status})`);
+      const [rd, cd, hd] = await Promise.all([rRes.json(), cRes.json(), hRes.json()]);
+      const reports     = rd.reports || [];
+      const contributors = cd.contributors || [];
+      const hotspots    = hd.hotspots    || [];
+      setData({
+        total_reports:    reports.length,
+        total_cases:      reports.reduce((s, r) => s + (r.case_count || 0), 0),
+        active_contribs:  contributors.filter(c => !c.disabled).length,
+        flagged_reports:  reports.filter(r => r.status === 'flagged').length,
+        needs_review:     hotspots.filter(h => h.status === 'Needs review').length,
+        period_start:     hd.meta?.current_start || '',
+        period_end_excl:  hd.meta?.current_end   || '',
+      });
+    } catch (err) {
+      setError('Could not load overview: ' + err.message);
+    } finally { setLoading(false); }
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const periodEnd = data
+    ? (() => { const d = new Date(data.period_end_excl); d.setDate(d.getDate() - 1); return d.toISOString().slice(0, 10); })()
+    : '';
+
+  const statStyle = { background: '#fff', border: '1px solid #e2e8f0', borderRadius: 14, padding: '18px 22px', flex: '1 1 160px' };
+  const numStyle  = { fontSize: 32, fontWeight: 800, color: '#1e1f3b', margin: '4px 0 0' };
+
+  return (
+    <div>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
+        <h2 style={{ fontSize: 18, fontWeight: 700, color: '#1e1f3b', margin: 0 }}>Overview</h2>
+        <button onClick={load} disabled={loading}
+          style={btn({ background: '#fff', border: '1px solid #e2e8f0', color: '#475569' })}>
+          {loading ? <Spinner size={12}/> : '↻'} Refresh
+        </button>
+      </div>
+
+      {data && (
+        <p style={{ fontSize: 11, color: '#64748b', marginBottom: 16 }}>
+          Reports period: {data.period_start} → {periodEnd} (IST, last 7 days)
+        </p>
+      )}
+
+      <ErrMsg msg={error} />
+      {loading && <div style={{ display: 'flex', justifyContent: 'center', padding: 48 }}><Spinner size={28}/></div>}
+
+      {data && !loading && (
+        <>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, marginBottom: 24 }}>
+            <div style={statStyle}>
+              <p style={{ fontSize: 11, fontWeight: 600, color: '#64748b', margin: 0 }}>REPORTS THIS PERIOD</p>
+              <p style={numStyle}>{data.total_reports}</p>
+            </div>
+            <div style={statStyle}>
+              <p style={{ fontSize: 11, fontWeight: 600, color: '#64748b', margin: 0 }}>CASES THIS PERIOD</p>
+              <p style={numStyle}>{data.total_cases}</p>
+            </div>
+            <div style={statStyle}>
+              <p style={{ fontSize: 11, fontWeight: 600, color: '#64748b', margin: 0 }}>ACTIVE CONTRIBUTORS</p>
+              <p style={numStyle}>{data.active_contribs}</p>
+            </div>
+            <div style={{ ...statStyle, border: '1px solid #fca5a5', background: '#fff5f5' }}>
+              <p style={{ fontSize: 11, fontWeight: 600, color: '#dc2626', margin: 0 }}>FLAGGED REPORTS</p>
+              <p style={{ ...numStyle, color: '#dc2626' }}>{data.flagged_reports}</p>
+            </div>
+            <div style={{ ...statStyle, border: `1px solid ${data.needs_review > 0 ? '#fca5a5' : '#e2e8f0'}`, background: data.needs_review > 0 ? '#fff5f5' : '#fff' }}>
+              <p style={{ fontSize: 11, fontWeight: 600, color: data.needs_review > 0 ? '#dc2626' : '#64748b', margin: 0 }}>PINCODES NEEDING REVIEW</p>
+              <p style={{ ...numStyle, color: data.needs_review > 0 ? '#dc2626' : '#1e1f3b' }}>{data.needs_review}</p>
+            </div>
+          </div>
+          <div style={{ padding: '12px 16px', background: '#fffbeb', border: '1px solid #fcd34d', borderRadius: 10, fontSize: 12, color: '#78350f' }}>
+            ⚠ <strong>Prototype thresholds — not clinically validated.</strong>{' '}
+            "Pincodes needing review" shows <em>potential emerging trends</em> only.
+            Open the Community Hotspots tab for the full breakdown.
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -367,6 +487,9 @@ function HotspotsTab() {
   const [loading,  setLoading]  = useState(false);
   const [error,    setError]    = useState('');
 
+  // Investigation panel
+  const [invPincode, setInvPincode] = useState(null);  // null = closed
+
   // Map refs
   const mapRef         = useRef(null);
   const leafletRef     = useRef(null);
@@ -586,8 +709,8 @@ function HotspotsTab() {
                 {needsReview.length} pincode{needsReview.length > 1 ? 's' : ''} with a potential emerging trend
               </p>
               <p style={{ fontSize: 11, color: '#7f1d1d', margin: 0 }}>
-                "Needs review" means the threshold criteria were met. No clinical interpretation is implied.
-                Review each pincode and decide "Follow up" or "Dismiss" (coming in a future release).
+                "Needs review" means the threshold criteria were met — no clinical interpretation is implied.
+                Click "Investigate" on any row or marker to view the full breakdown and record a decision.
               </p>
             </div>
           )}
@@ -598,7 +721,7 @@ function HotspotsTab() {
               <h3 style={{ fontSize: 14, fontWeight: 700, color: '#78350f', margin: '0 0 10px' }}>
                 Not enough history ({notEnoughHistory.length})
               </h3>
-              <PincodeTable hotspots={notEnoughHistory} />
+              <PincodeTable hotspots={notEnoughHistory} onInvestigate={setInvPincode} />
             </div>
           )}
 
@@ -606,7 +729,7 @@ function HotspotsTab() {
           <h3 style={{ fontSize: 14, fontWeight: 700, color: '#1e1f3b', margin: '0 0 10px' }}>
             All pincodes — current period
           </h3>
-          <PincodeTable hotspots={hotspots} highlightNeeds />
+          <PincodeTable hotspots={hotspots} highlightNeeds onInvestigate={setInvPincode} />
 
           {/* Attribution */}
           <p style={{ fontSize: 11, color: '#94a3b8', marginTop: 16 }}>
@@ -616,12 +739,22 @@ function HotspotsTab() {
           </p>
         </>
       )}
+
+      {/* ── Investigation panel ──────────────────────────────────────────── */}
+      {invPincode && (
+        <InvestigationPanel
+          pincode={invPincode}
+          period={period}
+          category={category}
+          onClose={() => setInvPincode(null)}
+        />
+      )}
     </div>
   );
 }
 
 // ── Pincode data table ────────────────────────────────────────────────────────
-function PincodeTable({ hotspots, highlightNeeds = false }) {
+function PincodeTable({ hotspots, highlightNeeds = false, onInvestigate }) {
   if (hotspots.length === 0) return null;
 
   const HS_COLOR = { 'Needs review': '#dc2626', 'Not enough history': '#d97706', 'Below threshold': '#16a34a' };
@@ -631,7 +764,7 @@ function PincodeTable({ hotspots, highlightNeeds = false }) {
       <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, background: '#fff' }}>
         <thead>
           <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
-            {['Pincode','Status','Curr reports','Curr cases','Prev reports','Prev cases','Contributors','Urg. ref. yes','Flagged','No coords'].map(h => (
+            {['Pincode','Status','Curr reports','Curr cases','Prev reports','Prev cases','Contributors','Urg. ref. yes','Flagged','No coords',''].map(h => (
               <th key={h} style={{ padding: '8px 10px', textAlign: 'left', fontWeight: 600, color: '#475569', fontSize: 11, whiteSpace: 'nowrap' }}>{h}</th>
             ))}
           </tr>
@@ -654,11 +787,249 @@ function PincodeTable({ hotspots, highlightNeeds = false }) {
                 <td style={{ padding: '8px 10px' }}>{h.urgent_referral_yes}</td>
                 <td style={{ padding: '8px 10px' }}>{h.flagged_count}</td>
                 <td style={{ padding: '8px 10px', color: noCoord ? '#dc2626' : '#16a34a' }}>{noCoord ? 'Yes' : '—'}</td>
+                <td style={{ padding: '8px 6px' }}>
+                  {onInvestigate && (
+                    <button onClick={() => onInvestigate(h.pincode)}
+                      style={{ fontSize: 11, padding: '3px 8px', borderRadius: 6, border: '1px solid #c7c4d6', background: '#fff', cursor: 'pointer', color: '#5856D6', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                      Investigate →
+                    </button>
+                  )}
+                </td>
               </tr>
             );
           })}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+// ── Investigation panel ───────────────────────────────────────────────────────
+function InvestigationPanel({ pincode, period, category, onClose }) {
+  const [data,    setData]    = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error,   setError]   = useState('');
+
+  // Decision state
+  const [decision,     setDecision]     = useState('');
+  const [note,         setNote]         = useState('');
+  const [saving,       setSaving]       = useState(false);
+  const [saveError,    setSaveError]    = useState('');
+  const [saveOk,       setSaveOk]       = useState('');
+  const [pastDecision, setPastDecision] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true); setError('');
+    apiFetch(`/api/hotspots/${pincode}/investigate?period=${period}&category=${category}`)
+      .then(r => r.ok ? r.json() : r.json().then(b => Promise.reject(b.detail || `Error ${r.status}`)))
+      .then(d => { if (!cancelled) { setData(d); setLoading(false); } })
+      .catch(e => { if (!cancelled) { setError(String(e)); setLoading(false); } });
+
+    // Also fetch the most recent past decision (404 = none, that's fine)
+    apiFetch(`/api/hotspots/${pincode}/decision`)
+      .then(r => r.status === 404 ? null : r.json())
+      .then(d => { if (!cancelled && d) setPastDecision(d); })
+      .catch(() => {});
+
+    return () => { cancelled = true; };
+  }, [pincode, period, category]);
+
+  const submitDecision = async () => {
+    if (!decision) { setSaveError('Select Follow up or Dismissed.'); return; }
+    setSaving(true); setSaveError(''); setSaveOk('');
+    try {
+      const res  = await apiFetch(`/api/hotspots/${pincode}/decision`, {
+        method: 'POST',
+        body: JSON.stringify({ decision, note, period, category }),
+      });
+      const body = await res.json();
+      if (!res.ok) { setSaveError(body.detail || `Error ${res.status}`); return; }
+      setSaveOk(`Decision "${decision}" saved. Status at time of save: ${body.status_at_decision}.`);
+      setPastDecision({ ...body, note, warning: 'This decision was just recorded.' });
+      setDecision(''); setNote('');
+    } catch (err) { setSaveError('Could not save: ' + err.message); }
+    finally { setSaving(false); }
+  };
+
+  const inclusiveEnd = data
+    ? (() => { const d = new Date(data.current_end); d.setDate(d.getDate()-1); return d.toISOString().slice(0,10); })()
+    : '';
+
+  return (
+    <div style={{
+      position: 'fixed', inset: 0, zIndex: 2000,
+      background: 'rgba(15,16,40,0.55)', backdropFilter: 'blur(4px)',
+      display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16,
+    }} onClick={e => e.target === e.currentTarget && onClose()}>
+      <div style={{
+        background: '#fff', borderRadius: 18, width: '100%', maxWidth: 620,
+        maxHeight: '90vh', display: 'flex', flexDirection: 'column',
+        boxShadow: '0 24px 64px rgba(0,0,0,0.28)',
+      }}>
+        {/* Header */}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '14px 20px', borderBottom: '1px solid #f1f5f9', flexShrink: 0 }}>
+          <div>
+            <span style={{ fontSize: 15, fontWeight: 700, color: '#1e1f3b' }}>Pincode {pincode}</span>
+            <span style={{ marginLeft: 10, fontSize: 11, color: '#64748b' }}>{period} · {category}</span>
+          </div>
+          <button onClick={onClose} style={{ fontSize: 18, color: '#94a3b8', background: 'none', border: 'none', cursor: 'pointer' }}>✕</button>
+        </div>
+
+        {/* Body */}
+        <div style={{ flex: 1, overflowY: 'auto', padding: '16px 20px' }}>
+          {loading && <div style={{ display: 'flex', justifyContent: 'center', padding: 32 }}><Spinner size={28}/></div>}
+          {error   && <ErrMsg msg={error} />}
+
+          {data && !loading && !error && (
+            <>
+              {/* Period */}
+              <p style={{ fontSize: 11, color: '#64748b', margin: '0 0 14px' }}>
+                Current: {data.current_start} → {inclusiveEnd} &nbsp;|&nbsp;
+                Previous: {data.previous_start} → {data.previous_end && (() => {
+                  const d = new Date(data.previous_end); d.setDate(d.getDate()-1); return d.toISOString().slice(0,10);
+                })()}
+              </p>
+
+              {/* Counts */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 10, marginBottom: 16 }}>
+                {[
+                  ['Curr reports',  data.current_reports],
+                  ['Curr cases',    data.current_cases],
+                  ['Prev reports',  data.previous_reports],
+                  ['Flagged',       data.flagged_count],
+                ].map(([label, val]) => (
+                  <div key={label} style={{ background: '#f8fafc', borderRadius: 10, padding: '10px 12px' }}>
+                    <p style={{ fontSize: 10, fontWeight: 600, color: '#64748b', margin: 0 }}>{label.toUpperCase()}</p>
+                    <p style={{ fontSize: 22, fontWeight: 800, color: '#1e1f3b', margin: '2px 0 0' }}>{val}</p>
+                  </div>
+                ))}
+              </div>
+
+              {/* Urgent referral */}
+              <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
+                {[['yes','#dc2626'],['no','#16a34a'],['not_assessed','#64748b']].map(([k, color]) => (
+                  <div key={k} style={{ background: '#f8fafc', borderRadius: 8, padding: '8px 12px', flex: 1 }}>
+                    <p style={{ fontSize: 10, color: '#64748b', margin: 0, fontWeight: 600 }}>REFERRAL {k.replace('_',' ').toUpperCase()}</p>
+                    <p style={{ fontSize: 20, fontWeight: 700, color, margin: '2px 0 0' }}>{data.urgent_referral?.[k] ?? 0}</p>
+                  </div>
+                ))}
+              </div>
+
+              {/* Category breakdown */}
+              <div style={{ marginBottom: 16 }}>
+                <p style={{ fontSize: 11, fontWeight: 600, color: '#64748b', margin: '0 0 8px' }}>CATEGORY BREAKDOWN (cases, current)</p>
+                {Object.entries(data.category_breakdown || {}).map(([cat, cases]) => (
+                  <div key={cat} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 5 }}>
+                    <span style={{ width: 90, fontSize: 12, color: '#475569', textTransform: 'capitalize' }}>{cat}</span>
+                    <div style={{ flex: 1, background: '#f1f5f9', borderRadius: 4, height: 8, overflow: 'hidden' }}>
+                      <div style={{ height: '100%', width: `${data.current_cases > 0 ? Math.round(cases/data.current_cases*100) : 0}%`, background: '#5856D6', borderRadius: 4 }} />
+                    </div>
+                    <span style={{ fontSize: 12, fontWeight: 600, color: '#1e1f3b', width: 28, textAlign: 'right' }}>{cases}</span>
+                  </div>
+                ))}
+              </div>
+
+              {/* Daily trend */}
+              <div style={{ marginBottom: 16 }}>
+                <p style={{ fontSize: 11, fontWeight: 600, color: '#64748b', margin: '0 0 8px' }}>DAILY TREND — REPORTS (current period)</p>
+                <div style={{ display: 'flex', alignItems: 'flex-end', gap: 3, height: 60 }}>
+                  {(data.daily_trend || []).map(({ date: d, reports: r }) => {
+                    const maxR = Math.max(...(data.daily_trend || []).map(x => x.reports), 1);
+                    const pct  = Math.round((r / maxR) * 100);
+                    return (
+                      <div key={d} title={`${d}: ${r} report${r!==1?'s':''}`} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+                        <div style={{ width: '70%', background: r > 0 ? '#5856D6' : '#e2e8f0', borderRadius: '3px 3px 0 0', height: `${Math.max(pct, r > 0 ? 8 : 2)}%`, transition: 'height 0.2s' }} />
+                        <span style={{ fontSize: 9, color: '#94a3b8', marginTop: 2 }}>{d.slice(8)}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Report list (abbreviated) */}
+              {data.reports?.length > 0 && (
+                <div style={{ marginBottom: 16 }}>
+                  <p style={{ fontSize: 11, fontWeight: 600, color: '#64748b', margin: '0 0 8px' }}>REPORTS ({data.reports.length})</p>
+                  <div style={{ maxHeight: 180, overflowY: 'auto', borderRadius: 8, border: '1px solid #e2e8f0' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
+                      <thead>
+                        <tr style={{ background: '#f8fafc' }}>
+                          {['Date','Category','Cases','Referral','Status'].map(h => (
+                            <th key={h} style={{ padding: '6px 8px', textAlign: 'left', fontWeight: 600, color: '#64748b' }}>{h}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {data.reports.map((r, i) => (
+                          <tr key={r.id || i} style={{ borderTop: '1px solid #f1f5f9' }}>
+                            <td style={{ padding: '5px 8px' }}>{r.reported_date}</td>
+                            <td style={{ padding: '5px 8px', textTransform: 'capitalize' }}>{r.category}</td>
+                            <td style={{ padding: '5px 8px' }}>{r.case_count}</td>
+                            <td style={{ padding: '5px 8px' }}>{(r.urgent_referral||'').replace('_',' ')}</td>
+                            <td style={{ padding: '5px 8px' }}><StatusBadge status={r.status} /></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Past decision */}
+              {pastDecision && (
+                <div style={{ marginBottom: 16, padding: '10px 14px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 10 }}>
+                  <p style={{ fontSize: 11, fontWeight: 700, color: '#475569', margin: '0 0 4px' }}>PREVIOUS DECISION</p>
+                  <p style={{ fontSize: 13, fontWeight: 700, color: '#1e1f3b', margin: '0 0 2px' }}>
+                    {pastDecision.decision}
+                    {pastDecision.note && <span style={{ fontWeight: 400, color: '#64748b' }}> — {pastDecision.note}</span>}
+                  </p>
+                  <p style={{ fontSize: 11, color: '#94a3b8', margin: 0 }}>
+                    {pastDecision.decided_at ? new Date(pastDecision.decided_at).toLocaleString('en-IN') : ''} · Status at save: {pastDecision.status_at_decision}
+                  </p>
+                  <p style={{ fontSize: 11, color: '#d97706', margin: '4px 0 0', fontStyle: 'italic' }}>
+                    ⚠ {pastDecision.warning}
+                  </p>
+                </div>
+              )}
+
+              {/* Decision form — only for "Needs review" */}
+              {data.current_reports >= 1 && (
+                <div style={{ padding: '14px 16px', background: '#fafafa', border: '1px solid #e2e8f0', borderRadius: 12 }}>
+                  <p style={{ fontSize: 12, fontWeight: 700, color: '#1e1f3b', margin: '0 0 10px' }}>Record a decision</p>
+                  <p style={{ fontSize: 11, color: '#64748b', margin: '0 0 10px' }}>
+                    "Needs review" indicates a <em>potential emerging trend</em> only — not a clinical diagnosis.
+                  </p>
+                  <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
+                    {['Follow up', 'Dismissed'].map(d => (
+                      <button key={d} onClick={() => setDecision(d)}
+                        style={{ flex: 1, padding: '8px', borderRadius: 8, fontSize: 12, fontWeight: 600, cursor: 'pointer',
+                          border: `2px solid ${decision === d ? '#5856D6' : '#e2e8f0'}`,
+                          background: decision === d ? 'rgba(88,86,214,0.08)' : '#fff',
+                          color: decision === d ? '#5856D6' : '#475569',
+                        }}>
+                        {d}
+                      </button>
+                    ))}
+                  </div>
+                  <div style={{ marginBottom: 10 }}>
+                    <label style={lbl}>Note (optional)</label>
+                    <textarea value={note} onChange={e => setNote(e.target.value)} rows={2} maxLength={1000}
+                      placeholder="Any additional context…"
+                      style={{ ...inp, resize: 'vertical', fontFamily: 'inherit' }} />
+                  </div>
+                  <button onClick={submitDecision} disabled={saving || !decision}
+                    style={btn({ background: saving || !decision ? '#c7c4d6' : '#5856D6', color: '#fff', cursor: saving || !decision ? 'not-allowed' : 'pointer', width: '100%', justifyContent: 'center' })}>
+                    {saving ? <><Spinner size={12}/> Saving…</> : 'Save decision'}
+                  </button>
+                  <ErrMsg msg={saveError} />
+                  <OkMsg  msg={saveOk}   />
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

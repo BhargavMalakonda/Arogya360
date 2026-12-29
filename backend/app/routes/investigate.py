@@ -1,70 +1,62 @@
 """
 investigate.py
-FastAPI router for health-official investigation endpoints.
+FastAPI router for hospital_admin pincode investigation.
 
 Endpoints:
-  GET /api/hotspots/{pincode}/investigate  — org-level breakdown for a pincode
-  GET /api/hotspots/{pincode}/reports      — individual reports for one org
-
-Both endpoints are health_official only (require_role).
-GET /api/hotspots remains the lightweight pincode-level aggregate; these
-endpoints are intentionally separate because organization-level data is
-more sensitive than aggregate pincode counts.
+  GET /api/hotspots/{pincode}/investigate  — full pincode breakdown
 
 Security:
-  - require_role("health_official") enforced on every handler.
-  - uploader_uid is used internally for queries but is NEVER returned to
-    the frontend. Only organization_name, organization_type, and report
-    content fields (reported_date, category, case_count, status) are returned.
-  - No patient PII is present in health_reports; nothing is added here.
+  get_org_user("hospital_admin") — org_id from verified token only.
+  Disabled admin or inactive org → 401.
+  Reads health_reports for this org only; never touches assessments.
+  Returns 404 for a pincode that has no reports for this org (avoids leaking
+  whether another org has data there).
 
-Firestore indexes required (declared in firestore.indexes.json):
-  health_reports: [pincode ASC, created_at ASC]
-  health_reports: [pincode ASC, category ASC, created_at ASC]
-  health_reports: [pincode ASC, organization_name ASC, created_at ASC]
-  health_reports: [pincode ASC, organization_name ASC, category ASC, created_at ASC]
+Window logic:
+  Identical to hotspots.py — uses reported_date in IST, same _window_dates
+  helper.  The period and category query params are accepted so the
+  investigation view always matches the hotspot list that triggered it.
 
-Deploy with: firebase deploy --only firestore:indexes
-
-Aggregation strategy:
-  Same in-memory approach as hotspots.py — one Firestore query, aggregate
-  in Python. Acceptable at MVP scale; see hotspots.py scaling note.
+Response per pincode:
+  Both-period report and case counts
+  Category breakdown (current window, counting statuses only)
+  Daily trend — report count per IST calendar day in the current window
+  Urgent referral counts (current window, counting statuses only)
+  Flagged count (current window)
+  Report list — fields safe to show: reported_date, category, case_count,
+                urgent_referral, status, id (Firestore doc id for flagging)
+                uploader_uid is NEVER returned.
 """
 
 import logging
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import firebase_admin.firestore
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from google.cloud.firestore_v1.base_query import FieldFilter
 
-from app.core.auth import require_role
+from app.core.auth import get_org_user
+from app.routes.hotspots import (
+    COUNTING_STATUSES,
+    VALID_CATEGORIES,
+    VALID_PERIODS,
+    _window_dates,
+    _today_ist,
+)
 
 logger = logging.getLogger(__name__)
-
-# Router shares the /api/hotspots prefix so URLs are
-# /api/hotspots/{pincode}/investigate and /api/hotspots/{pincode}/reports
 router = APIRouter(prefix="/api/hotspots", tags=["investigate"])
 
-VALID_PERIODS    = {"7d": 7, "14d": 14, "30d": 30}
-VALID_CATEGORIES = {"all", "respiratory", "cardiovascular", "metabolic", "general"}
-ALL_CATEGORIES   = ["respiratory", "cardiovascular", "metabolic", "general"]
+ALL_CATEGORIES = ["respiratory", "cardiovascular", "metabolic", "general"]
 
-
-# ── Helpers ────────────────────────────────────────────────────────────────────
 
 def _db() -> Any:
     return firebase_admin.firestore.client()
 
 
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
 def _ts(val: Any) -> str | None:
-    """Convert Firestore Timestamp / datetime / ISO-string to an ISO string."""
     if val is None:
         return None
     if isinstance(val, datetime):
@@ -74,88 +66,47 @@ def _ts(val: Any) -> str | None:
         return val.ToDatetime(tzinfo=timezone.utc).isoformat()
     if hasattr(val, "timestamp"):
         return datetime.fromtimestamp(val.timestamp(), tz=timezone.utc).isoformat()
-    try:
-        return datetime.fromisoformat(str(val)).isoformat()
-    except (ValueError, TypeError):
-        return str(val)
+    return str(val)
 
 
-def _validate_period_category(period: str, category: str) -> tuple[int, str]:
-    """Raise 422 if period or category is invalid; return (days, category)."""
-    if period not in VALID_PERIODS:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"period must be one of: {', '.join(sorted(VALID_PERIODS))}.",
-        )
-    if category not in VALID_CATEGORIES:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"category must be one of: {', '.join(sorted(VALID_CATEGORIES))}.",
-        )
-    return VALID_PERIODS[period], category
-
-
-def _fetch_pincode_docs(
+def _fetch_pincode_org_docs(
     db: Any,
+    org_id: str,
     pincode: str,
+    date_start: str,
+    date_end: str,
     category: str,
-    since: datetime,
-    until: datetime,
-    organization_name: str | None = None,
 ) -> list[dict[str, Any]]:
     """
-    Fetch health_reports for a pincode within [since, until).
-    Optionally filters by category and/or organization_name.
+    Fetch health_reports for (org_id, pincode) in [date_start, date_end) by reported_date.
+    Returns raw dicts including '_id' (Firestore document id).
+    Raises RuntimeError on Firestore failure.
 
-    All report statuses are returned (active, flagged, corrected, confirmed)
-    so health officials can see the full picture, including flagged reports
-    awaiting contributor response.  hotspots.py keeps its own active-only
-    filter for the aggregate count — that is intentionally separate.
-
-    Each returned dict includes an "_id" key set to the Firestore document ID
-    so callers can reference the document for flag/correction operations.
-
-    Index used:
-      category == "all"  → [pincode ASC, created_at ASC]
-      category != "all"  → [pincode ASC, category ASC, created_at ASC]
-      with org filter    → [pincode ASC, organization_name ASC, created_at ASC]
-                           [pincode ASC, organization_name ASC, category ASC, created_at ASC]
+    Index: org_id ASC + reported_date ASC  (+ category ASC when filtered)
     """
     coll = db.collection("health_reports")
-
-    if organization_name:
-        q = (
-            coll
-            .where(filter=FieldFilter("pincode",           "==", pincode))
-            .where(filter=FieldFilter("organization_name", "==", organization_name))
-            .where(filter=FieldFilter("created_at",        ">=", since))
-            .where(filter=FieldFilter("created_at",        "<",  until))
-        )
-        if category != "all":
-            q = q.where(filter=FieldFilter("category", "==", category))
-    else:
-        q = (
-            coll
-            .where(filter=FieldFilter("pincode",    "==", pincode))
-            .where(filter=FieldFilter("created_at", ">=", since))
-            .where(filter=FieldFilter("created_at", "<",  until))
-        )
-        if category != "all":
-            q = q.where(filter=FieldFilter("category", "==", category))
+    q = (
+        coll
+        .where(filter=FieldFilter("org_id",        "==", org_id))
+        .where(filter=FieldFilter("pincode",        "==", pincode))
+        .where(filter=FieldFilter("reported_date",  ">=", date_start))
+        .where(filter=FieldFilter("reported_date",  "<",  date_end))
+    )
+    if category != "all":
+        q = q.where(filter=FieldFilter("category", "==", category))
 
     try:
         docs = q.get()
     except Exception as exc:
-        logger.error(
-            "investigate query failed pincode=%s category=%s org=%s: %s",
-            pincode, category, organization_name, exc,
+        raise RuntimeError(
+            f"Firestore query failed (org={org_id} pincode={pincode} "
+            f"reported_date=[{date_start},{date_end}) category={category}): {exc}"
         )
-        return []
 
     result = []
     for d in docs:
         row = d.to_dict()
-        row["_id"] = d.id   # Firestore document ID — used by flag/correction UI
+        row["_id"] = d.id
         result.append(row)
     return result
 
@@ -167,183 +118,164 @@ async def investigate_pincode(
     pincode:  str,
     period:   str = Query(default="7d",  description="7d | 14d | 30d"),
     category: str = Query(default="all", description="all | respiratory | cardiovascular | metabolic | general"),
-    current_user: dict = Depends(require_role("health_official")),
+    current_user: dict = Depends(get_org_user("hospital_admin")),
 ) -> dict[str, Any]:
     """
-    Returns the organization-level breakdown for a specific pincode.
+    Full investigation view for a single pincode in this organisation.
 
-    This is intentionally separate from GET /api/hotspots (pincode-level
-    aggregate) because organization identity is more sensitive than aggregate
-    counts.  Health officials only.
-
-    uploader_uid is used for Firestore queries but is NOT returned.
-    No patient PII is present in health_reports or returned here.
-
-    Response:
+    Returns:
     {
-      "pincode": "603203",
-      "period":  "7d",
-      "category": "all",
-      "organizations": [
-        {
-          "organization_name": "Red Cross NGO",
-          "organization_type": "ngo",
-          "case_count": 12,
-          "report_count": 2,
-          "categories": {
-            "respiratory": 8,
-            "cardiovascular": 0,
-            "metabolic": 0,
-            "general": 4
-          }
-        }
-      ]
-    }
-    """
-    days, category = _validate_period_category(period, category)
-    now   = _now()
-    since = now - timedelta(days=days)
-    until = now
-
-    docs = _fetch_pincode_docs(_db(), pincode, category, since, until)
-
-    if not docs:
-        return {
-            "pincode":       pincode,
-            "period":        period,
-            "category":      category,
-            "organizations": [],
-        }
-
-    # Aggregate by organization
-    # org_name → { "org_type": str, "case_count": int, "report_count": int,
-    #               "categories": {cat: int} }
-    agg: dict[str, dict[str, Any]] = {}
-
-    for doc in docs:
-        org_name = doc.get("organization_name", "")
-        org_type = doc.get("organization_type", "")
-        cat      = doc.get("category", "general")
-        count    = int(doc.get("case_count") or 0)
-
-        if org_name not in agg:
-            agg[org_name] = {
-                "organization_type": org_type,
-                "case_count":        0,
-                "report_count":      0,
-                "categories":        defaultdict(int),
-            }
-
-        agg[org_name]["case_count"]  += count
-        agg[org_name]["report_count"] += 1
-        agg[org_name]["categories"][cat] += count
-
-    # Build response — sorted by case_count descending
-    organizations = sorted(
-        [
-            {
-                "organization_name": name,
-                "organization_type": data["organization_type"],
-                "case_count":        data["case_count"],
-                "report_count":      data["report_count"],
-                "categories": {
-                    cat: int(data["categories"].get(cat, 0))
-                    for cat in ALL_CATEGORIES
-                },
-            }
-            for name, data in agg.items()
-        ],
-        key=lambda x: x["case_count"],
-        reverse=True,
-    )
-
-    return {
-        "pincode":       pincode,
-        "period":        period,
-        "category":      category,
-        "organizations": organizations,
-    }
-
-
-# ── GET /api/hotspots/{pincode}/reports ───────────────────────────────────────
-
-@router.get("/{pincode}/reports")
-async def get_org_reports(
-    pincode:           str,
-    organization_name: str  = Query(...,       description="Organization name to fetch reports for."),
-    period:            str  = Query("7d",      description="7d | 14d | 30d"),
-    category:          str  = Query("all",     description="all | respiratory | cardiovascular | metabolic | general"),
-    current_user: dict = Depends(require_role("health_official")),
-) -> dict[str, Any]:
-    """
-    Returns individual health_reports documents submitted by a specific
-    organization for a given pincode.  Health officials only.
-
-    Filtering is done server-side — the browser never receives all
-    health_reports documents to filter client-side.
-
-    Fields returned per report:
-      reported_date, category, case_count, status, created_at
-    Fields intentionally NOT returned:
-      uploader_uid, uploader_name, client_report_id, mode
-
-    Response:
-    {
-      "pincode":           "603203",
-      "organization_name": "Red Cross NGO",
-      "period":            "7d",
-      "category":          "all",
+      "pincode":          "600001",
+      "org_id":           "...",
+      "period":           "7d",
+      "category":         "all",
+      "current_start":    "2026-12-23",
+      "current_end":      "2026-12-29",
+      "previous_start":   "2026-12-16",
+      "previous_end":     "2026-12-22",
+      "current_reports":  12,
+      "current_cases":    48,
+      "previous_reports": 7,
+      "previous_cases":   21,
+      "flagged_count":    1,
+      "category_breakdown": { "respiratory": 6, "general": 4, … },
+      "daily_trend": [
+        { "date": "2026-12-23", "reports": 2 },
+        …
+      ],
+      "urgent_referral": { "yes": 3, "no": 7, "not_assessed": 2 },
       "reports": [
         {
-          "reported_date": "2026-09-15",
-          "category":      "respiratory",
-          "case_count":    5,
-          "status":        "active",
-          "created_at":    "2026-09-15T10:23:00+00:00"
+          "id":               "docId",
+          "reported_date":    "2026-12-25",
+          "category":         "respiratory",
+          "case_count":       4,
+          "urgent_referral":  "yes",
+          "status":           "active"
         }
       ]
     }
+
+    Returns 404 if no reports exist for this pincode in this organisation.
     """
-    if not organization_name or not organization_name.strip():
+    if period not in VALID_PERIODS:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="organization_name query parameter is required.",
+            detail=f"period must be one of: {', '.join(sorted(VALID_PERIODS))}.",
+        )
+    if category not in VALID_CATEGORIES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"category must be one of: {', '.join(sorted(VALID_CATEGORIES))}.",
         )
 
-    days, category = _validate_period_category(period, category)
-    now   = _now()
-    since = now - timedelta(days=days)
-    until = now
+    org_id = current_user["org_id"]
+    days   = VALID_PERIODS[period]
+    today  = _today_ist()
 
-    docs = _fetch_pincode_docs(
-        _db(), pincode, category, since, until,
-        organization_name=organization_name.strip(),
-    )
+    curr_start, curr_end, prev_start, prev_end = _window_dates(today, days)
 
-    # Return only the allowed display fields — no uploader_uid, no client IDs.
-    # "id" is the Firestore document ID, exposed so the health official UI can
-    # reference it when flagging a specific report for correction.
-    reports = sorted(
-        [
-            {
-                "id":            doc.get("_id", ""),
-                "reported_date": doc.get("reported_date", ""),
-                "category":      doc.get("category", ""),
-                "case_count":    int(doc.get("case_count") or 0),
-                "status":        doc.get("status", "active"),
-                "created_at":    _ts(doc.get("created_at")),
-            }
-            for doc in docs
-        ],
-        key=lambda r: r.get("created_at") or "",
-        reverse=True,
-    )
+    db = _db()
+
+    try:
+        curr_docs = _fetch_pincode_org_docs(db, org_id, pincode, curr_start, curr_end, category)
+    except RuntimeError as exc:
+        logger.error("investigate current query failed: %s", exc)
+        raise HTTPException(status_code=500, detail="Failed to load current-period data.")
+
+    try:
+        prev_docs = _fetch_pincode_org_docs(db, org_id, pincode, prev_start, prev_end, category)
+    except RuntimeError as exc:
+        logger.error("investigate previous query failed: %s", exc)
+        raise HTTPException(status_code=500, detail="Failed to load previous-period data.")
+
+    # Return 404 if no data at all for this pincode in this org
+    if not curr_docs and not prev_docs:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No reports found for this pincode in your organisation.",
+        )
+
+    # ── Aggregate current window ───────────────────────────────────────────
+    curr_reports  = 0
+    curr_cases    = 0
+    flagged_count = 0
+    cat_breakdown = {c: 0 for c in ALL_CATEGORIES}
+    daily: dict[str, int] = {}
+    urgent = {"yes": 0, "no": 0, "not_assessed": 0}
+    report_list = []
+
+    for doc in curr_docs:
+        s   = doc.get("status", "active")
+        cnt = int(doc.get("case_count") or 0)
+        cat = doc.get("category", "general")
+        ref = doc.get("urgent_referral", "not_assessed")
+        rd  = doc.get("reported_date", "")
+
+        if s == "flagged":
+            flagged_count += 1
+        elif s in COUNTING_STATUSES:
+            curr_reports += 1
+            curr_cases   += cnt
+            if cat in cat_breakdown:
+                cat_breakdown[cat] += cnt
+            daily[rd] = daily.get(rd, 0) + 1
+            if ref == "yes":
+                urgent["yes"] += 1
+            elif ref == "no":
+                urgent["no"] += 1
+            else:
+                urgent["not_assessed"] += 1
+
+        # Include flagged reports in the report list so the admin can see them
+        report_list.append({
+            "id":              doc.get("_id", ""),
+            "reported_date":   rd,
+            "category":        cat,
+            "case_count":      cnt,
+            "urgent_referral": ref,
+            "status":          s,
+        })
+
+    # ── Aggregate previous window ──────────────────────────────────────────
+    prev_reports = 0
+    prev_cases   = 0
+    for doc in prev_docs:
+        s   = doc.get("status", "active")
+        cnt = int(doc.get("case_count") or 0)
+        if s in COUNTING_STATUSES:
+            prev_reports += 1
+            prev_cases   += cnt
+
+    # ── Build daily trend (all days in current window, 0 for missing) ─────
+    curr_start_dt = date.fromisoformat(curr_start)
+    # curr_end is exclusive (today+1), so last day is today
+    curr_end_dt   = date.fromisoformat(curr_end) - timedelta(days=1)
+    daily_trend = []
+    d = curr_start_dt
+    while d <= curr_end_dt:
+        daily_trend.append({"date": d.isoformat(), "reports": daily.get(d.isoformat(), 0)})
+        d += timedelta(days=1)
+
+    # Sort report list newest-first
+    report_list.sort(key=lambda r: r.get("reported_date", ""), reverse=True)
 
     return {
-        "pincode":           pincode,
-        "organization_name": organization_name.strip(),
-        "period":            period,
-        "category":          category,
-        "reports":           reports,
-        "report_count":      len(reports),
+        "pincode":          pincode,
+        "org_id":           org_id,
+        "period":           period,
+        "category":         category,
+        "current_start":    curr_start,
+        "current_end":      curr_end,
+        "previous_start":   prev_start,
+        "previous_end":     prev_end,
+        "current_reports":  curr_reports,
+        "current_cases":    curr_cases,
+        "previous_reports": prev_reports,
+        "previous_cases":   prev_cases,
+        "flagged_count":    flagged_count,
+        "category_breakdown": cat_breakdown,
+        "daily_trend":      daily_trend,
+        "urgent_referral":  urgent,
+        "reports":          report_list,
     }

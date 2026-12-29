@@ -16,6 +16,7 @@ from app.routes.corrections import router as corrections_router
 from app.routes.checkins import router as checkins_router
 from app.routes.platform import router as platform_router
 from app.routes.org_contributors import router as org_contributors_router
+from app.routes.decisions import router as decisions_router
 
 # ── Firebase ───────────────────────────────────────────────────────────────────
 initialize_firebase()
@@ -35,6 +36,7 @@ app.add_middleware(
     allow_origins=[
         "http://localhost:5173",
         "https://arogya360-omega.vercel.app",
+        "https://arogya360-omega.vercel.app",
     ],
     allow_credentials=True,
     allow_methods=["*"],
@@ -49,6 +51,7 @@ app.include_router(summary_router)
 app.include_router(reports_router)
 app.include_router(hotspots_router)
 app.include_router(investigate_router)
+app.include_router(decisions_router)
 app.include_router(corrections_router)
 app.include_router(checkins_router)
 app.include_router(platform_router)

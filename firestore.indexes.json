@@ -212,6 +212,36 @@
         { "fieldPath": "org_id",     "order": "ASCENDING"  },
         { "fieldPath": "created_at", "order": "DESCENDING" }
       ]
+    },
+
+    {
+      "collectionGroup": "hotspot_decisions",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "org_id",     "order": "ASCENDING"  },
+        { "fieldPath": "pincode",    "order": "ASCENDING"  },
+        { "fieldPath": "decided_at", "order": "DESCENDING" }
+      ]
+    },
+
+    {
+      "collectionGroup": "health_reports",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "org_id",        "order": "ASCENDING" },
+        { "fieldPath": "pincode",       "order": "ASCENDING" },
+        { "fieldPath": "reported_date", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "health_reports",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "org_id",        "order": "ASCENDING" },
+        { "fieldPath": "pincode",       "order": "ASCENDING" },
+        { "fieldPath": "reported_date", "order": "ASCENDING" },
+        { "fieldPath": "category",      "order": "ASCENDING" }
+      ]
     }
 
   ],
